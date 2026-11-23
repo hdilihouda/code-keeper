@@ -29,3 +29,22 @@ load-test/results/
 .idea/
 *.tfplan
 tfplan
+
+
+# Local GitLab runtime & secrets
+gitlab-docker/
+*.pem
+*.key
+*.crt
+*.p12
+
+# Ansible
+*.retry
+ansible.cfg.local
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
