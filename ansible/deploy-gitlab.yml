@@ -1,0 +1,50 @@
+---
+- name: Deploy GitLab CE via Docker without sudo
+  hosts: localhost
+  connection: local
+  gather_facts: true
+
+  vars:
+    gitlab_dir: "{{ ansible_env.HOME }}/gitlab-docker"
+
+  tasks:
+    - name: Create GitLab persistent directories
+      ansible.builtin.file:
+        path: "{{ gitlab_dir }}/{{ item }}"
+        state: directory
+        mode: "0755"
+      loop:
+        - config
+        - logs
+        - data
+
+    - name: Write docker-compose.yml for GitLab CE
+      ansible.builtin.copy:
+        dest: "{{ gitlab_dir }}/docker-compose.yml"
+        mode: "0644"
+        content: |
+          services:
+            gitlab:
+              image: gitlab/gitlab-ce:latest
+              container_name: gitlab
+              restart: always
+              hostname: 'localhost'
+              environment:
+                GITLAB_OMNIBUS_CONFIG: |
+                  external_url 'http://localhost:8929'
+                  gitlab_rails['gitlab_shell_ssh_port'] = 2224
+              ports:
+                - '8929:8929'
+                - '8443:443'
+                - '2224:22'
+              volumes:
+                - './config:/etc/gitlab'
+                - './logs:/var/log/gitlab'
+                - './data:/var/opt/gitlab'
+              shm_size: '256m'
+
+    - name: Start GitLab CE container with Docker Compose
+      ansible.builtin.command:
+        cmd: docker compose -f {{ gitlab_dir }}/docker-compose.yml up -d
+      register: compose_up
+      changed_when: "'Started' in compose_up.stdout or 'Created' in compose_up.stdout or 'Pulling' in compose_up.stdout"
