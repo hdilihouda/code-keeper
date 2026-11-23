@@ -49,4 +49,5 @@
       register: compose_up
       changed_when: "'Started' in compose_up.stdout or 'Created' in compose_up.stdout or 'Pulling' in compose_up.stdout"
 
+
       
