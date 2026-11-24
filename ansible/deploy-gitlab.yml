@@ -5,7 +5,7 @@
   gather_facts: true
 
   vars:
-    gitlab_dir: "{{ ansible_env.HOME }}/gitlab-docker"
+    gitlab_dir: "{{ lookup('env', 'HOME') }}/gitlab-docker"
 
   tasks:
     - name: Create GitLab persistent directories
