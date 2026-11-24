@@ -1,0 +1,59 @@
+# Integration test stack: PostgreSQL + the real inventory-app image + a pytest runner.
+#
+#   docker compose -f docker-compose.test.yml up --build \
+#       --abort-on-container-exit --exit-code-from integration-tests
+#   docker compose -f docker-compose.test.yml down -v
+#
+# When the project grows a RabbitMQ-based service, add a `rabbitmq` service here
+# (image: rabbitmq:3-management, healthcheck: rabbitmq-diagnostics -q ping)
+# and make inventory-app / integration-tests depend on it.
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: inventory
+      POSTGRES_PASSWORD: inventory
+      POSTGRES_DB: inventory_test
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U inventory -d inventory_test"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  inventory-app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      INVENTORY_DB_USER: inventory
+      INVENTORY_DB_PASSWORD: inventory
+      INVENTORY_DB_HOST: db
+      INVENTORY_DB_PORT: "5432"
+      INVENTORY_DB_NAME: inventory_test
+    depends_on:
+      db:
+        condition: service_healthy
+    # Uses the HEALTHCHECK already defined in the Dockerfile.
+
+  integration-tests:
+    image: python:3.12-slim-trixie
+    working_dir: /workspace
+    volumes:
+      - ./tests:/workspace/tests:ro
+      - ./pytest.ini:/workspace/pytest.ini:ro
+      - ./tests/requirements.txt:/workspace/requirements.txt:ro
+    environment:
+      INVENTORY_BASE_URL: http://inventory-app:8080
+      INVENTORY_DB_USER: inventory
+      INVENTORY_DB_PASSWORD: inventory
+      INVENTORY_DB_HOST: db
+      INVENTORY_DB_PORT: "5432"
+      INVENTORY_DB_NAME: inventory_test
+      PYTHONDONTWRITEBYTECODE: "1"
+    depends_on:
+      inventory-app:
+        condition: service_healthy
+    command: >
+      sh -c "pip install --no-cache-dir -q -r requirements.txt &&
+             pytest tests/integration -v -p no:cacheprovider"
