@@ -1,6 +1,6 @@
 ---
 - name: Deploy GitLab CE via Docker without sudo
-  hosts: localhost
+  hosts: 10.1.15.3
   connection: local
   gather_facts: true
 
@@ -31,7 +31,7 @@
               hostname: 'localhost'
               environment:
                 GITLAB_OMNIBUS_CONFIG: |
-                  external_url 'http://localhost:8929'
+                  external_url 'http://10.1.15.3:8929'
                   gitlab_rails['gitlab_shell_ssh_port'] = 2224
               ports:
                 - '8929:8929'
