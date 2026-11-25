@@ -4,9 +4,8 @@
 #       --abort-on-container-exit --exit-code-from integration-tests
 #   docker compose -f docker-compose.test.yml down -v
 #
-# When the project grows a RabbitMQ-based service, add a `rabbitmq` service here
-# (image: rabbitmq:3-management, healthcheck: rabbitmq-diagnostics -q ping)
-# and make inventory-app / integration-tests depend on it.
+# inventory-app only talks to PostgreSQL. RabbitMQ is used by api-gateway-app
+# (publisher) and billing-app (consumer): see their docker-compose.test.yml.
 
 services:
   db:
@@ -34,7 +33,14 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    # Uses the HEALTHCHECK already defined in the Dockerfile.
+    # Declared here too because podman builds OCI images, which drop the
+    # Dockerfile HEALTHCHECK.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      start_period: 10s
+      retries: 20
 
   integration-tests:
     image: python:3.12-slim-trixie

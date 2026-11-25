@@ -19,7 +19,10 @@ COGNITO_CLIENT_ID = required_environment("COGNITO_CLIENT_ID")
 _region = COGNITO_USER_POOL_ID.split("_", 1)[0]
 _issuer = f"https://cognito-idp.{_region}.amazonaws.com/{COGNITO_USER_POOL_ID}"
 # The signing keys are fetched once and cached, not on every request.
-_jwks_client = jwt.PyJWKClient(f"{_issuer}/.well-known/jwks.json")
+# COGNITO_JWKS_URL is optional and only meant for the integration tests, which
+# serve their own signing keys; in production it is unset and Cognito is used.
+_jwks_url = os.getenv("COGNITO_JWKS_URL") or f"{_issuer}/.well-known/jwks.json"
+_jwks_client = jwt.PyJWKClient(_jwks_url)
 
 
 def unauthorized(message):

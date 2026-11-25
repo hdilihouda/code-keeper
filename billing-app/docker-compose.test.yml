@@ -1,0 +1,89 @@
+# Integration test stack: PostgreSQL + RabbitMQ + the real billing-app image
+# + a pytest runner that publishes orders to RabbitMQ and checks the database.
+#
+#   docker compose -f docker-compose.test.yml up --build \
+#       --abort-on-container-exit --exit-code-from integration-tests
+#   docker compose -f docker-compose.test.yml down -v
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: billing
+      POSTGRES_PASSWORD: billing
+      POSTGRES_DB: billing_test
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U billing -d billing_test"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  rabbitmq:
+    image: rabbitmq:3-management
+    environment:
+      RABBITMQ_DEFAULT_USER: guest
+      RABBITMQ_DEFAULT_PASS: guest
+    healthcheck:
+      # TCP check on the AMQP port. (rabbitmq-diagnostics run by the healthcheck
+      # as root can create a root-owned .erlang.cookie and crash the broker.)
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/5672'"]
+      interval: 5s
+      timeout: 5s
+      start_period: 10s
+      retries: 30
+
+  billing-app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      BILLING_DB_USER: billing
+      BILLING_DB_PASSWORD: billing
+      BILLING_DB_HOST: db
+      BILLING_DB_PORT: "5432"
+      BILLING_DB_NAME: billing_test
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_USER: guest
+      RABBITMQ_PASSWORD: guest
+      RABBITMQ_QUEUE: billing_queue
+    depends_on:
+      db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    # /health -> 200 only once the DB is initialised and the consumer is
+    # connected. Declared here too because podman builds OCI images, which
+    # drop the Dockerfile HEALTHCHECK.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      start_period: 15s
+      retries: 20
+
+  integration-tests:
+    image: python:3.12-slim-trixie
+    working_dir: /workspace
+    volumes:
+      - ./tests:/workspace/tests:ro
+      - ./pytest.ini:/workspace/pytest.ini:ro
+    environment:
+      BILLING_BASE_URL: http://billing-app:8080
+      BILLING_DB_USER: billing
+      BILLING_DB_PASSWORD: billing
+      BILLING_DB_HOST: db
+      BILLING_DB_PORT: "5432"
+      BILLING_DB_NAME: billing_test
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_USER: guest
+      RABBITMQ_PASSWORD: guest
+      RABBITMQ_QUEUE: billing_queue
+      PYTHONDONTWRITEBYTECODE: "1"
+    depends_on:
+      billing-app:
+        condition: service_healthy
+    command: >
+      sh -c "pip install --no-cache-dir -q pytest==8.3.3 requests==2.32.3 pika==1.3.2 SQLAlchemy==2.0.36 psycopg2-binary==2.9.9 &&
+             pytest tests/integration -v -p no:cacheprovider"
