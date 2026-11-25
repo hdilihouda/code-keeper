@@ -1,93 +1,163 @@
 # ansible-gitlab
 
+One Ansible playbook that installs and configures the team's GitLab and its
+Runners: run it on a fresh Ubuntu host and you get a working GitLab with the
+users, the `code-keeper` group and its five projects, the CI/CD settings and
+two registered Docker runners. Running it again changes nothing
+(it is idempotent), so it is also how the configuration is kept in shape.
 
+## What it builds
 
-## Getting started
+```mermaid
+flowchart LR
+  op["Operator laptop<br/>ansible-playbook"] -- SSH --> host
 
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
+  subgraph host["GitLab host (Ubuntu, EC2 or local)"]
+    direction TB
+    docker[("Docker Engine<br/>+ Compose")]
+    gitlab["gitlab container<br/>GitLab CE :8929 (HTTP), :2224 (SSH)"]
+    runner["gitlab-runner container"]
+    docker --- gitlab
+    docker --- runner
+    runner -- "starts one container per job<br/>(Docker executor)" --> jobs["job containers"]
+  end
 
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
+  runner -- "polls for jobs" --> gitlab
+  dev["Developers<br/>aymen, houda, reviewer"] -- "git push / merge requests" --> gitlab
+  jobs -- "terraform, docker push" --> aws[("AWS<br/>staging / production")]
+```
 
-## Add your files
+| Section (tag) | What the playbook does |
+|---------------|------------------------|
+| `docker` | Installs Docker Engine and the Compose plugin from Docker's apt repository (skipped when Docker already works), starts it at boot, lets the deploy user use it without sudo |
+| `gitlab` | Writes `~/gitlab-docker/docker-compose.yml`, starts GitLab CE with persistent `config/`, `logs/`, `data/` volumes, waits until it answers |
+| `users` | Disables public sign-up, creates the users `aymen`, `houda` (admins) and `reviewer`; generated passwords go to `~/gitlab-docker/user_passwords.txt` on the host (mode 0600), never to git |
+| `projects` | Creates the private `code-keeper` group and its projects `ansible-gitlab`, `infrastructure`, `inventory-app`, `billing-app`, `api-gateway-app`; aymen and houda are Maintainers, reviewer is Developer; a merge request can only be merged when its pipeline passed and all discussions are resolved |
+| `cicd` | Protects `main` on every project (Maintainers push and merge, no force push), creates the `staging` and `production` environments, sets the group CI/CD variables (protected and masked) |
+| `runners` | Starts the `gitlab-runner` container and registers two group runners with the Docker executor (below), up to 4 jobs at a time |
 
-* [Create](https://docs.gitlab.com/user/project/repository/web_editor/#create-a-file) or [upload](https://docs.gitlab.com/user/project/repository/web_editor/#upload-a-file) files
-* [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-files-to-a-git-repository) or push an existing Git repository with the following command:
+### Runners
+
+| Runner | Tags | Protected | Used by |
+|--------|------|-----------|---------|
+| `docker-build-runner` | `docker`, `build` | no | build, test, scan, plan jobs on any branch and merge request |
+| `docker-deploy-runner` | `deploy` | yes | apply / deploy / destroy jobs; only takes jobs on protected branches (`main`) |
+
+Neither runner takes untagged jobs, so every job states where it runs, and a
+deploy job can never run from an unprotected branch.
+
+### CI/CD variables
+
+Set on the `code-keeper` group, so every project's pipeline gets them. All are
+**protected** (only pipelines on protected branches receive them); the secret
+ones are also **masked** (hidden in job logs).
+
+| Variable | Masked | Value comes from |
+|----------|--------|------------------|
+| `AWS_ACCESS_KEY_ID` | yes | `$AWS_ACCESS_KEY_ID` on the operator's machine |
+| `AWS_SECRET_ACCESS_KEY` | yes | `$AWS_SECRET_ACCESS_KEY` |
+| `AWS_DEFAULT_REGION` | no | `$AWS_DEFAULT_REGION`, default `eu-north-1` |
+| `TF_VAR_alert_email` | yes | `$TF_VAR_alert_email` |
+
+Values are read from the environment when the playbook runs; a variable that
+is not exported is skipped and keeps its current value in GitLab.
+
+## Repository layout
 
 ```
-cd existing_repo
-git remote add origin http://10.1.15.3:8929/code-keeper/ansible-gitlab.git
-git branch -M main
-git push -uf origin main
+deploy-gitlab.yml           the playbook (variables at the top)
+tasks/register-runner.yml   creates and registers one runner (looped over the runners)
+inventory.ini               the GitLab host(s): local machine or EC2
+ansible.cfg                 uses inventory.ini by default
+requirements.txt            Ansible version for the control machine
+.gitlab-ci.yml              syntax check and task list on every merge request and on main
 ```
 
-## Integrate with your tools
+## Prerequisites
 
-* [Set up project integrations](http://10.1.15.3:8929/code-keeper/ansible-gitlab/-/settings/integrations)
-
-## Collaborate with your team
-
-* [Invite team members and collaborators](https://docs.gitlab.com/user/project/members/)
-* [Create a new merge request](https://docs.gitlab.com/user/project/merge_requests/creating_merge_requests/)
-* [Automatically close issues from merge requests](https://docs.gitlab.com/user/project/issues/managing_issues/#closing-issues-automatically)
-* [Enable merge request approvals](https://docs.gitlab.com/user/project/merge_requests/approvals/)
-* [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)
-
-## Test and Deploy
-
-Use the built-in continuous integration in GitLab.
-
-* [Get started with GitLab CI/CD](https://docs.gitlab.com/ci/quick_start/)
-* [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/user/application_security/sast/)
-* [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/topics/autodevops/requirements/)
-* [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/user/clusters/agent/)
-* [Set up protected environments](https://docs.gitlab.com/ci/environments/protected_environments/)
-
-***
-
-# Editing this README
-
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
-
-## Suggestions for a good README
-
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
-
-## Name
-Choose a self-explaining name for your project.
-
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
-
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
-
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
-
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
+- **Control machine** (where you run Ansible): Python 3.10+, then
+  ```
+  python3 -m venv ~/ansible-venv
+  ~/ansible-venv/bin/pip install -r requirements.txt
+  ```
+  Only `ansible.builtin` modules are used: no collection to install.
+- **GitLab host**: Ubuntu 22.04 or 24.04, at least 4 vCPU / 8 GB RAM
+  (GitLab's minimum; on AWS a `t3.large`), Python 3, a user with sudo.
+  Open TCP 8929 (web), 2224 (git over SSH) and 22 (Ansible) to the team.
 
 ## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
 
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
+1. Choose the host in `inventory.ini`:
+   ```ini
+   [gitlab]
+   gitlab-ec2 ansible_host=<public IP> ansible_user=ubuntu ansible_ssh_private_key_file=~/.ssh/<key>.pem
+   ```
+   For the machine you are on, use the `gitlab-local` line
+   (`ansible_connection=local`). With rootless Podman instead of Docker, set
+   `gitlab_runner_docker_sock` to the Podman socket, as that line does.
 
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
+2. Export the CI/CD variable values (skip any you do not want to change):
+   ```
+   export AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... AWS_DEFAULT_REGION=eu-north-1
+   export TF_VAR_alert_email=you@example.com
+   ```
 
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
+3. Run it:
+   ```
+   ~/ansible-venv/bin/ansible-playbook deploy-gitlab.yml
+   ```
+   The first run takes 5-10 minutes (GitLab's first boot). It ends with the
+   GitLab URL. Sign in as `root` with the password in
+   `~/gitlab-docker/config/initial_root_password` on the host (GitLab deletes
+   that file after 24 hours), or as a user from `~/gitlab-docker/user_passwords.txt`.
 
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
+Run only one part with tags, for example `--tags runners` or `--tags cicd`.
+Every value (users, projects, ports, runners, image) is a variable at the top
+of `deploy-gitlab.yml`.
 
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
+## Checking a deployment
 
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
+```
+ansible-playbook --list-tasks deploy-gitlab.yml     # what the playbook does, by tag
+ansible-playbook --list-tags deploy-gitlab.yml
+ansible-playbook deploy-gitlab.yml                  # second run: changed=0
+```
 
-## License
-For open source projects, say how it is licensed.
+On the GitLab host:
 
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+```
+systemctl status docker                              # Docker installed, enabled and running
+docker compose -f ~/gitlab-docker/docker-compose.yml ps
+docker exec gitlab gitlab-ctl status                 # GitLab's own services inside the container
+docker exec gitlab-runner gitlab-runner verify       # both runners registered and able to reach GitLab
+# (avoid `gitlab-runner list` in front of others: it prints the runner tokens)
+```
+
+In GitLab: **code-keeper → Build → Runners** shows both runners online, and
+each job page shows which runner ran it.
+
+## Security
+
+- Public sign-up is off; only the users above exist.
+- `main` is protected on every project; merges need a green pipeline and
+  resolved discussions.
+- Credentials are never in this repository: user passwords are generated on
+  the host, CI/CD secrets come from the operator's environment and are stored
+  in GitLab as protected, masked variables, runner tokens are hidden from the
+  Ansible output.
+- Deploy jobs only run on the protected runner, which only takes jobs from
+  protected branches.
+- The pipeline's AWS user has least-privilege permissions (see the
+  `infrastructure` repository, `bootstrap/`).
+
+## Updating GitLab and the runner
+
+The images use the `latest` tag. To update, on the host:
+
+```
+docker compose -f ~/gitlab-docker/docker-compose.yml pull && docker compose -f ~/gitlab-docker/docker-compose.yml up -d
+docker compose -f ~/gitlab-docker/runner/docker-compose.yml pull && docker compose -f ~/gitlab-docker/runner/docker-compose.yml up -d
+```
+
+Back up first (`docker exec gitlab gitlab-backup create`), and follow
+GitLab's upgrade path when jumping major versions.

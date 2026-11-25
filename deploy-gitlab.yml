@@ -1,0 +1,427 @@
+---
+# Installs GitLab CE (and what it needs) on every host of the `gitlab` group.
+#   local laptop : ansible-playbook deploy-gitlab.yml        (inventory.ini via ansible.cfg)
+#   AWS EC2      : fill in the EC2 host in inventory.ini, then run the same command
+- name: Deploy GitLab CE with Docker Compose
+  hosts: gitlab
+  gather_facts: true
+
+  vars:
+    gitlab_dir: "{{ ansible_facts['env']['HOME'] }}/gitlab-docker"
+    gitlab_image: gitlab/gitlab-ce:latest
+    gitlab_hostname: localhost
+    gitlab_http_port: 8929
+    gitlab_https_port: 8443
+    gitlab_ssh_port: 2224
+    # URL users type in the browser. Override per host (private/public IP or DNS name).
+    gitlab_external_url: "http://{{ ansible_host | default(inventory_hostname) }}:{{ gitlab_http_port }}"
+    gitlab_ready_timeout: 900
+    # Users created when missing. Existing users are left untouched.
+    gitlab_users:
+      - { username: aymen, name: Aymen, email: aymen@test.com, admin: true }
+      - { username: houda, name: Houda, email: houda@test.com, admin: true }
+      - {
+          username: reviewer,
+          name: Reviewer,
+          email: reviewer@test.com,
+          admin: false,
+        }
+    # Group, projects and who works in them.
+    gitlab_group: { path: code-keeper, name: Code-Keeper }
+    gitlab_projects:
+      [
+        ansible-gitlab,
+        infrastructure,
+        inventory-app,
+        billing-app,
+        api-gateway-app,
+      ]
+    # Access levels: 40 = Maintainer, 30 = Developer
+    gitlab_group_members: { aymen: 40, houda: 40, reviewer: 30 }
+    # CI/CD: branches that are protected, environments, and group variables.
+    gitlab_protected_branches: [main]
+    gitlab_environments: [staging, production]
+    # Group CI/CD variables, shared by all the projects. Values are never stored in git:
+    # they are read from the environment of the machine running ansible
+    # (export AWS_ACCESS_KEY_ID=... before running). A variable with no value is skipped.
+    # protected = only exposed to pipelines on protected branches; masked = hidden in job logs.
+    gitlab_ci_variables:
+      - {
+          key: AWS_ACCESS_KEY_ID,
+          value: "{{ lookup('env', 'AWS_ACCESS_KEY_ID') }}",
+          protected: true,
+          masked: true,
+        }
+      - {
+          key: AWS_SECRET_ACCESS_KEY,
+          value: "{{ lookup('env', 'AWS_SECRET_ACCESS_KEY') }}",
+          protected: true,
+          masked: true,
+        }
+      - {
+          key: AWS_DEFAULT_REGION,
+          value: "{{ lookup('env', 'AWS_DEFAULT_REGION') | default('eu-north-1', true) }}",
+          protected: true,
+          masked: false,
+        }
+      # Read by the infrastructure pipeline's monitoring module (alarm emails).
+      - {
+          key: TF_VAR_alert_email,
+          value: "{{ lookup('env', 'TF_VAR_alert_email') }}",
+          protected: true,
+          masked: true,
+        }
+    # Runners: Docker executor, registered on the group so every project can use them.
+    # The protected runner only picks up jobs on protected branches (use it for deploy jobs).
+    gitlab_runner_default_image: alpine:latest
+    # Jobs the runner container runs at the same time, all runners together
+    gitlab_runner_concurrent: 4
+    # Path of the container engine socket on the host (rootless podman: /run/user/<uid>/podman/podman.sock)
+    # (set gitlab_runner_docker_sock per host in the inventory; default /var/run/docker.sock)
+    gitlab_runners:
+      - {
+          name: docker-build-runner,
+          tags: [docker, build],
+          protected: false,
+          run_untagged: false,
+        }
+      - {
+          name: docker-deploy-runner,
+          tags: [deploy],
+          protected: true,
+          run_untagged: false,
+        }
+
+  tasks:
+    # ---------- Dependencies ----------
+    - name: Check whether Docker with the Compose plugin is already usable
+      tags: [docker]
+      ansible.builtin.command: docker compose version
+      register: docker_check
+      changed_when: false
+      failed_when: false
+
+    - name: Install Docker Engine and the Compose plugin (only when missing)
+      tags: [docker]
+      when: docker_check.rc != 0
+      become: true
+      block:
+        - name: Install the packages needed to add Docker's apt repository
+          ansible.builtin.apt:
+            name: [ca-certificates, python3-debian]
+            state: present
+            update_cache: true
+
+        - name: Add Docker's apt repository and its signing key
+          ansible.builtin.deb822_repository:
+            name: docker
+            types: [deb]
+            uris: https://download.docker.com/linux/ubuntu
+            suites: ["{{ ansible_facts['distribution_release'] }}"]
+            components: [stable]
+            architectures: ["{{ 'arm64' if ansible_facts['architecture'] == 'aarch64' else 'amd64' }}"]
+            signed_by: https://download.docker.com/linux/ubuntu/gpg
+            state: present
+
+        - name: Install Docker Engine and Compose
+          ansible.builtin.apt:
+            name:
+              [docker-ce, docker-ce-cli, containerd.io, docker-compose-plugin]
+            state: present
+            update_cache: true
+
+        - name: Start Docker and enable it at boot
+          ansible.builtin.service:
+            name: docker
+            state: started
+            enabled: true
+
+        - name: Let the deploy user run docker without sudo
+          ansible.builtin.user:
+            name: "{{ ansible_facts['user_id'] }}"
+            groups: docker
+            append: true
+
+    # Outside the block: meta tasks cannot be conditional. Reconnecting picks
+    # up the docker group membership just added (harmless when nothing changed).
+    - name: Reconnect so the docker group membership applies to this run
+      tags: [docker]
+      ansible.builtin.meta: reset_connection
+
+    # ---------- GitLab ----------
+    - name: Create GitLab persistent directories
+      tags: [gitlab]
+      ansible.builtin.file:
+        path: "{{ gitlab_dir }}/{{ item }}"
+        state: directory
+        mode: "0755"
+      loop: [config, logs, data]
+
+    - name: Write docker-compose.yml for GitLab CE
+      tags: [gitlab]
+      ansible.builtin.copy:
+        dest: "{{ gitlab_dir }}/docker-compose.yml"
+        mode: "0644"
+        content: |
+          services:
+            gitlab:
+              image: {{ gitlab_image }}
+              container_name: gitlab
+              restart: always
+              hostname: '{{ gitlab_hostname }}'
+              environment:
+                GITLAB_OMNIBUS_CONFIG: |
+                  external_url '{{ gitlab_external_url }}'
+                  gitlab_rails['gitlab_shell_ssh_port'] = {{ gitlab_ssh_port }}
+              ports:
+                - '{{ gitlab_http_port }}:{{ gitlab_http_port }}'
+                - '{{ gitlab_https_port }}:443'
+                - '{{ gitlab_ssh_port }}:22'
+              volumes:
+                - './config:/etc/gitlab'
+                - './logs:/var/log/gitlab'
+                - './data:/var/opt/gitlab'
+              shm_size: '256m'
+
+    - name: Check whether the GitLab container is already running
+      tags: [gitlab]
+      ansible.builtin.command: docker inspect -f '{% raw %}{{.State.Running}}{% endraw %}' gitlab
+      register: gitlab_state
+      changed_when: false
+      failed_when: false
+
+    - name: Start GitLab CE container with Docker Compose
+      tags: [gitlab]
+      ansible.builtin.command:
+        cmd: docker compose -f {{ gitlab_dir }}/docker-compose.yml up -d
+      register: compose_up
+      # up -d recreates the container when the compose file changed, and starts it when stopped
+      changed_when: gitlab_state.stdout | trim != 'true' or compose_up.stderr is search('Recreat')
+
+    # ---------- Readiness ----------
+    - name: Wait until GitLab answers (first boot takes several minutes)
+      tags: [gitlab]
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ gitlab_http_port }}/users/sign_in"
+        status_code: [200, 302]
+      register: gitlab_up
+      until: gitlab_up.status is defined and gitlab_up.status in [200, 302]
+      retries: "{{ (gitlab_ready_timeout / 10) | int }}"
+      delay: 10
+
+    - name: Show how to reach GitLab
+      tags: [gitlab]
+      ansible.builtin.debug:
+        msg:
+          - "GitLab is up at {{ gitlab_external_url }}"
+          - "Initial root password: {{ gitlab_dir }}/config/initial_root_password (deleted by GitLab after 24h)"
+
+    # ---------- Users and authentication ----------
+    - name: Disable public sign-up and create the missing users
+      tags: [users]
+      ansible.builtin.command:
+        argv:
+          - docker
+          - exec
+          - gitlab
+          - gitlab-rails
+          - runner
+          - |
+            require 'json'
+            require 'securerandom'
+            Gitlab::CurrentSettings.current_application_settings.update!(signup_enabled: false)
+            root = User.find_by_username('root')
+            JSON.parse('{{ gitlab_users | to_json }}').each do |h|
+              next if User.find_by_username(h['username'])
+              pw = SecureRandom.alphanumeric(20)
+              Users::CreateService.new(root, username: h['username'], name: h['name'], email: h['email'],
+                password: pw, password_confirmation: pw, admin: h['admin'], skip_confirmation: true,
+                organization_id: Organizations::Organization.default_organization.id).execute
+              raise "failed to create #{h['username']}" unless User.find_by_username(h['username'])
+              puts "CREATED #{h['username']} #{pw}"
+            end
+      register: gitlab_users_result
+      no_log: true
+      changed_when: "'CREATED ' in gitlab_users_result.stdout"
+
+    - name: Save the generated passwords on the host (not in git)
+      tags: [users]
+      ansible.builtin.lineinfile:
+        path: "{{ gitlab_dir }}/user_passwords.txt"
+        line: "{{ item | regex_replace('^CREATED ', '') }}"
+        create: true
+        mode: "0600"
+      loop: "{{ gitlab_users_result.stdout_lines | select('match', '^CREATED ') | list }}"
+      no_log: true
+
+    # ---------- Group, projects and merge requests ----------
+    - name: Create the group, the projects, the members and the merge request rules
+      tags: [projects]
+      ansible.builtin.command:
+        argv:
+          - docker
+          - exec
+          - gitlab
+          - gitlab-rails
+          - runner
+          - |
+            require 'json'
+            root = User.find_by_username('root')
+            org = Organizations::Organization.default_organization
+            g = JSON.parse('{{ gitlab_group | to_json }}')
+            group = Group.find_by_full_path(g['path'])
+            unless group
+              r = Groups::CreateService.new(root, path: g['path'], name: g['name'], visibility_level: 0, organization_id: org.id).execute
+              group = r.is_a?(Group) ? r : r[:group]
+              raise "group: #{group.errors.full_messages}" unless group&.persisted?
+              puts "CREATED group #{g['path']}"
+            end
+            JSON.parse('{{ gitlab_group_members | to_json }}').each do |name, level|
+              user = User.find_by_username(name)
+              m = group.members.find_by(user_id: user.id)
+              next if m && m.access_level == level
+              group.add_member(user, level)
+              puts "CREATED member #{name} #{level}"
+            end
+            JSON.parse('{{ gitlab_projects | to_json }}').each do |name|
+              project = Project.find_by_full_path("#{group.full_path}/#{name}")
+              unless project
+                r = Projects::CreateService.new(root, name: name, path: name, namespace_id: group.id,
+                      visibility_level: 0, initialize_with_readme: true, organization_id: org.id).execute
+                project = r.is_a?(Project) ? r : r[:project]
+                raise "project #{name}: #{project&.errors&.full_messages}" unless project&.persisted?
+                puts "CREATED project #{name}"
+              end
+              want = {only_allow_merge_if_pipeline_succeeds: true,
+                      only_allow_merge_if_all_discussions_are_resolved: true,
+                      remove_source_branch_after_merge: true}
+              unless want.all? { |k, v| project.public_send(k) == v }
+                project.update!(want)
+                puts "CREATED mr-rules #{name}"
+              end
+              unless project.merge_requests_enabled?
+                project.project_feature.update!(merge_requests_access_level: ProjectFeature::ENABLED)
+                puts "CREATED mr-enabled #{name}"
+              end
+            end
+      register: gitlab_setup
+      changed_when: "'CREATED ' in gitlab_setup.stdout"
+
+    # ---------- CI/CD settings ----------
+    - name: Protect the branches, create the environments and set the group variables
+      tags: [cicd]
+      ansible.builtin.command:
+        argv:
+          - docker
+          - exec
+          - -e
+          - CI_VARS
+          - gitlab
+          - gitlab-rails
+          - runner
+          - |
+            require 'json'
+            root = User.find_by_username('root')
+            group = Group.find_by_full_path(JSON.parse('{{ gitlab_group | to_json }}')['path'])
+            envs = JSON.parse('{{ gitlab_environments | to_json }}')
+            branches = JSON.parse('{{ gitlab_protected_branches | to_json }}')
+            group.projects.each do |project|
+              branches.each do |b|
+                pb = ProtectedBranch.find_by(project_id: project.id, name: b)
+                ok = pb && !pb.allow_force_push &&
+                     pb.push_access_levels.map(&:access_level) == [40] &&
+                     pb.merge_access_levels.map(&:access_level) == [40]
+                next if ok
+                pb&.destroy
+                r = ProtectedBranches::CreateService.new(project, root,
+                      name: b, allow_force_push: false,
+                      push_access_levels_attributes: [{access_level: 40}],
+                      merge_access_levels_attributes: [{access_level: 40}]).execute
+                raise "protect #{project.path}/#{b}: #{r.errors.full_messages}" unless r.persisted?
+                puts "CREATED protected-branch #{project.path}/#{b}"
+              end
+              envs.each do |e|
+                next if project.environments.find_by(name: e)
+                env = project.environments.create!(name: e)
+                puts "CREATED environment #{project.path}/#{e}"
+              end
+            end
+            JSON.parse(ENV['CI_VARS'] || '[]').each do |v|
+              if v['value'].to_s.empty?
+                puts "SKIPPED variable #{v['key']} (no value given)"
+                next
+              end
+              var = group.variables.find_by(key: v['key'])
+              if var && var.value == v['value'] && var.protected == v['protected'] && var.masked == v['masked']
+                next
+              end
+              var ||= group.variables.build(key: v['key'])
+              var.assign_attributes(value: v['value'], protected: v['protected'], masked: v['masked'])
+              var.save!
+              puts "CREATED variable #{v['key']}"
+            end
+      environment:
+        CI_VARS: "{{ gitlab_ci_variables | to_json }}"
+      register: gitlab_cicd
+      changed_when: "'CREATED ' in gitlab_cicd.stdout"
+
+    - name: Show what the CI/CD task did
+      tags: [cicd]
+      ansible.builtin.debug:
+        var: gitlab_cicd.stdout_lines
+
+    # ---------- GitLab Runners ----------
+    - name: Create the runner directories
+      tags: [runners]
+      ansible.builtin.file:
+        path: "{{ gitlab_dir }}/runner/config"
+        state: directory
+        mode: "0755"
+
+    - name: Write docker-compose.yml for the GitLab Runner
+      tags: [runners]
+      ansible.builtin.copy:
+        dest: "{{ gitlab_dir }}/runner/docker-compose.yml"
+        mode: "0644"
+        content: |
+          services:
+            gitlab-runner:
+              image: gitlab/gitlab-runner:latest
+              container_name: gitlab-runner
+              restart: always
+              security_opt:
+                - label=disable
+              volumes:
+                - './config:/etc/gitlab-runner'
+                - '{{ gitlab_runner_docker_sock | default("/var/run/docker.sock") }}:/var/run/docker.sock'
+
+    - name: Check whether the runner container is already running
+      tags: [runners]
+      ansible.builtin.command: docker inspect -f '{% raw %}{{.State.Running}}{% endraw %}' gitlab-runner
+      register: runner_state
+      changed_when: false
+      failed_when: false
+
+    - name: Start the GitLab Runner container
+      tags: [runners]
+      ansible.builtin.command:
+        cmd: docker compose -f {{ gitlab_dir }}/runner/docker-compose.yml up -d
+      register: runner_up
+      changed_when: runner_state.stdout | trim != 'true' or runner_up.stderr is search('Recreat')
+
+    - name: Create and register each runner
+      tags: [runners]
+      ansible.builtin.include_tasks: tasks/register-runner.yml
+      loop: "{{ gitlab_runners }}"
+      loop_control:
+        loop_var: gitlab_runner
+        label: "{{ gitlab_runner.name }}"
+
+    # concurrent is a limit for the whole runner process (all runners together).
+    # The default 1 makes build jobs wait while a long deploy job runs.
+    - name: Let the runners run several jobs at the same time
+      tags: [runners]
+      ansible.builtin.lineinfile:
+        path: "{{ gitlab_dir }}/runner/config/config.toml"
+        regexp: '^concurrent\s*='
+        line: "concurrent = {{ gitlab_runner_concurrent }}"

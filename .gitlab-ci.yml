@@ -1,0 +1,30 @@
+# Checks the playbook on every merge request and on main.
+# The playbook itself is run from an operator's machine (it installs the
+# GitLab this pipeline runs on), see README.md.
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_COMMIT_BRANCH
+
+stages:
+  - validate
+
+default:
+  image: python:3.12-slim
+  tags: [docker, build]
+  before_script:
+    - pip install --quiet --no-cache-dir -r requirements.txt
+    - ansible-playbook --version | head -1
+
+syntax:
+  stage: validate
+  script:
+    - ansible-playbook --syntax-check deploy-gitlab.yml
+
+list-tasks:
+  stage: validate
+  script:
+    - ansible-playbook --list-tasks deploy-gitlab.yml
