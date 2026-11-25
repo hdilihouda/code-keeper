@@ -71,9 +71,19 @@ for m in networking databases ecr messaging platform monitoring; do
 done
 ```
 
-Between `ecr` and `messaging`, push the images to the environment's ECR
-repositories, otherwise the services cannot start. The `messaging` module
+Once `ecr` is applied, push the images to the environment's ECR
+repositories, otherwise the ECS services cannot start. The `messaging` module
 reads the rabbit-queue image from the `ecr` state.
+
+```
+scripts/push-images.sh staging rabbit-queue          # one image
+scripts/push-images.sh production                    # all four
+scripts/push-images.sh staging --src ~/code-keeper --tag v1.0 inventory-app
+```
+
+It builds from a checkout holding `Dockerfiles/` and `srcs/` (default
+`../code-keeper`), and uses the `amazon/aws-cli` container when the `aws` CLI
+is not installed.
 
 Plan and apply a saved plan:
 
