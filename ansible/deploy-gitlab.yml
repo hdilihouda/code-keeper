@@ -75,6 +75,8 @@
     # Runners: Docker executor, registered on the group so every project can use them.
     # The protected runner only picks up jobs on protected branches (use it for deploy jobs).
     gitlab_runner_default_image: alpine:latest
+    # Jobs the runner container runs at the same time, all runners together
+    gitlab_runner_concurrent: 4
     # Path of the container engine socket on the host (rootless podman: /run/user/<uid>/podman/podman.sock)
     # (set gitlab_runner_docker_sock per host in the inventory; default /var/run/docker.sock)
     gitlab_runners:
@@ -395,3 +397,11 @@
       loop_control:
         loop_var: gitlab_runner
         label: "{{ gitlab_runner.name }}"
+
+    # concurrent is a limit for the whole runner process (all runners together).
+    # The default 1 makes build jobs wait while a long deploy job runs.
+    - name: Let the runners run several jobs at the same time
+      ansible.builtin.lineinfile:
+        path: "{{ gitlab_dir }}/runner/config/config.toml"
+        regexp: '^concurrent\s*='
+        line: "concurrent = {{ gitlab_runner_concurrent }}"
