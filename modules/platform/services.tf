@@ -2,6 +2,11 @@
 #   - private subnets only, no public IP (outbound goes through the NAT)
 #   - desired_count is only the starting point: auto-scaling owns it after
 #     the first apply, so Terraform ignores later changes to it
+#   - task_definition is only the starting point too: each application's CD
+#     pipeline registers a new revision with its image (ci/ecs_deploy.py) and
+#     owns which revision runs, so an infrastructure apply never rolls it back.
+#     A change to a task definition here (env vars, CPU) reaches a service with
+#     the application's next deployment.
 #   - the circuit breaker rolls a deployment back if its new tasks keep failing
 #   - enable_execute_command allows `aws ecs execute-command` for debugging
 locals {
@@ -36,7 +41,7 @@ resource "aws_ecs_service" "api_gateway" {
   }
 
   lifecycle {
-    ignore_changes = [desired_count]
+    ignore_changes = [desired_count, task_definition]
   }
 
   # The HTTPS listener is what attaches the target group to the load
@@ -69,7 +74,7 @@ resource "aws_ecs_service" "inventory" {
   }
 
   lifecycle {
-    ignore_changes = [desired_count]
+    ignore_changes = [desired_count, task_definition]
   }
 }
 
@@ -99,7 +104,7 @@ resource "aws_ecs_service" "billing" {
   }
 
   lifecycle {
-    ignore_changes = [desired_count]
+    ignore_changes = [desired_count, task_definition]
   }
 }
 
