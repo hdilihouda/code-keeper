@@ -21,6 +21,12 @@
       - {username: aymen, name: Aymen, email: aymen@test.com, admin: true}
       - {username: houda, name: Houda, email: houda@test.com, admin: true}
       - {username: reviewer, name: Reviewer, email: reviewer@test.com, admin: false}
+    #  - {username: hassaan, name: wahassaaan, email: wahaaassaaan@test.com, admin: oho ya ho}
+    # Group, projects and who works in them.
+    gitlab_group: {path: code-keeper, name: Code-Keeper}
+    gitlab_projects: [ansible-gitlab, infrastructure, inventory-app, billing-app, api-gateway-app]
+    # Access levels: 40 = Maintainer, 30 = Developer
+    gitlab_group_members: {aymen: 40, houda: 40, reviewer: 30}
 
   tasks:
     # ---------- Dependencies ----------
@@ -172,3 +178,55 @@
         mode: "0600"
       loop: "{{ gitlab_users_result.stdout_lines | select('match', '^CREATED ') | list }}"
       no_log: true
+
+    # ---------- Group, projects and merge requests ----------
+    - name: Create the group, the projects, the members and the merge request rules
+      ansible.builtin.command:
+        argv:
+          - docker
+          - exec
+          - gitlab
+          - gitlab-rails
+          - runner
+          - |
+            require 'json'
+            root = User.find_by_username('root')
+            org = Organizations::Organization.default_organization
+            g = JSON.parse('{{ gitlab_group | to_json }}')
+            group = Group.find_by_full_path(g['path'])
+            unless group
+              r = Groups::CreateService.new(root, path: g['path'], name: g['name'], visibility_level: 0, organization_id: org.id).execute
+              group = r.is_a?(Group) ? r : r[:group]
+              raise "group: #{group.errors.full_messages}" unless group&.persisted?
+              puts "CREATED group #{g['path']}"
+            end
+            JSON.parse('{{ gitlab_group_members | to_json }}').each do |name, level|
+              user = User.find_by_username(name)
+              m = group.members.find_by(user_id: user.id)
+              next if m && m.access_level == level
+              group.add_member(user, level)
+              puts "CREATED member #{name} #{level}"
+            end
+            JSON.parse('{{ gitlab_projects | to_json }}').each do |name|
+              project = Project.find_by_full_path("#{group.full_path}/#{name}")
+              unless project
+                r = Projects::CreateService.new(root, name: name, path: name, namespace_id: group.id,
+                      visibility_level: 0, initialize_with_readme: true, organization_id: org.id).execute
+                project = r.is_a?(Project) ? r : r[:project]
+                raise "project #{name}: #{project&.errors&.full_messages}" unless project&.persisted?
+                puts "CREATED project #{name}"
+              end
+              want = {only_allow_merge_if_pipeline_succeeds: true,
+                      only_allow_merge_if_all_discussions_are_resolved: true,
+                      remove_source_branch_after_merge: true}
+              unless want.all? { |k, v| project.public_send(k) == v }
+                project.update!(want)
+                puts "CREATED mr-rules #{name}"
+              end
+              unless project.merge_requests_enabled?
+                project.project_feature.update!(merge_requests_access_level: ProjectFeature::ENABLED)
+                puts "CREATED mr-enabled #{name}"
+              end
+            end
+      register: gitlab_setup
+      changed_when: "'CREATED ' in gitlab_setup.stdout"
