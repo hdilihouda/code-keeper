@@ -27,6 +27,17 @@
     gitlab_projects: [ansible-gitlab, infrastructure, inventory-app, billing-app, api-gateway-app]
     # Access levels: 40 = Maintainer, 30 = Developer
     gitlab_group_members: {aymen: 40, houda: 40, reviewer: 30}
+    # CI/CD: branches that are protected, environments, and group variables.
+    gitlab_protected_branches: [main]
+    gitlab_environments: [staging, production]
+    # Group CI/CD variables, shared by all the projects. Values are never stored in git:
+    # they are read from the environment of the machine running ansible
+    # (export AWS_ACCESS_KEY_ID=... before running). A variable with no value is skipped.
+    # protected = only exposed to pipelines on protected branches; masked = hidden in job logs.
+    gitlab_ci_variables:
+      - {key: AWS_ACCESS_KEY_ID, value: "{{ lookup('env', 'AWS_ACCESS_KEY_ID') }}", protected: true, masked: true}
+      - {key: AWS_SECRET_ACCESS_KEY, value: "{{ lookup('env', 'AWS_SECRET_ACCESS_KEY') }}", protected: true, masked: true}
+      - {key: AWS_DEFAULT_REGION, value: "{{ lookup('env', 'AWS_DEFAULT_REGION') | default('us-east-1', true) }}", protected: true, masked: false}
 
   tasks:
     # ---------- Dependencies ----------
@@ -230,3 +241,64 @@
             end
       register: gitlab_setup
       changed_when: "'CREATED ' in gitlab_setup.stdout"
+
+    # ---------- CI/CD settings ----------
+    - name: Protect the branches, create the environments and set the group variables
+      ansible.builtin.command:
+        argv:
+          - docker
+          - exec
+          - -e
+          - CI_VARS
+          - gitlab
+          - gitlab-rails
+          - runner
+          - |
+            require 'json'
+            root = User.find_by_username('root')
+            group = Group.find_by_full_path(JSON.parse('{{ gitlab_group | to_json }}')['path'])
+            envs = JSON.parse('{{ gitlab_environments | to_json }}')
+            branches = JSON.parse('{{ gitlab_protected_branches | to_json }}')
+            group.projects.each do |project|
+              branches.each do |b|
+                pb = ProtectedBranch.find_by(project_id: project.id, name: b)
+                ok = pb && !pb.allow_force_push &&
+                     pb.push_access_levels.map(&:access_level) == [40] &&
+                     pb.merge_access_levels.map(&:access_level) == [40]
+                next if ok
+                pb&.destroy
+                r = ProtectedBranches::CreateService.new(project, root,
+                      name: b, allow_force_push: false,
+                      push_access_levels_attributes: [{access_level: 40}],
+                      merge_access_levels_attributes: [{access_level: 40}]).execute
+                raise "protect #{project.path}/#{b}: #{r.errors.full_messages}" unless r.persisted?
+                puts "CREATED protected-branch #{project.path}/#{b}"
+              end
+              envs.each do |e|
+                next if project.environments.find_by(name: e)
+                env = project.environments.create!(name: e)
+                puts "CREATED environment #{project.path}/#{e}"
+              end
+            end
+            JSON.parse(ENV['CI_VARS'] || '[]').each do |v|
+              if v['value'].to_s.empty?
+                puts "SKIPPED variable #{v['key']} (no value given)"
+                next
+              end
+              var = group.variables.find_by(key: v['key'])
+              if var && var.value == v['value'] && var.protected == v['protected'] && var.masked == v['masked']
+                next
+              end
+              var ||= group.variables.build(key: v['key'])
+              var.assign_attributes(value: v['value'], protected: v['protected'], masked: v['masked'])
+              var.save!
+              puts "CREATED variable #{v['key']}"
+            end
+      environment:
+        CI_VARS: "{{ gitlab_ci_variables | to_json }}"
+      register: gitlab_cicd
+      changed_when: "'CREATED ' in gitlab_cicd.stdout"
+
+    - name: Show what the CI/CD task did
+      ansible.builtin.debug:
+        var: gitlab_cicd.stdout_lines
