@@ -1,93 +1,111 @@
 # infrastructure
 
+Terraform code for the `cloud-design` stack, deployed as two independent
+environments, **staging** and **production**, with the same design, resources
+and services.
 
-
-## Getting started
-
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
-
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
-
-## Add your files
-
-* [Create](https://docs.gitlab.com/user/project/repository/web_editor/#create-a-file) or [upload](https://docs.gitlab.com/user/project/repository/web_editor/#upload-a-file) files
-* [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-files-to-a-git-repository) or push an existing Git repository with the following command:
+## Layout
 
 ```
-cd existing_repo
-git remote add origin http://10.1.15.3:8929/code-keeper/infrastructure.git
-git branch -M main
-git push -uf origin main
+modules/                 the Terraform code, written once
+  networking/            VPC, subnets, NAT, security groups
+  databases/             the two RDS PostgreSQL databases and their secrets
+  ecr/                   image repositories and vulnerability scanning
+  messaging/             RabbitMQ task definition, EFS volume, secret
+  platform/              ECS cluster, services, ALB, Cognito, auto-scaling
+  monitoring/            CloudWatch dashboard, alarms, SNS alerts
+environments/
+  staging/               backend.hcl, common.tfvars, one <module>.tfvars each
+  production/            same files, production values
+scripts/tf.sh            runs terraform for one module of one environment
 ```
 
-## Integrate with your tools
+Each module is its own Terraform root with its own state. The modules read
+each other's outputs through `terraform_remote_state`, always from the
+**same** environment.
 
-* [Set up project integrations](http://10.1.15.3:8929/code-keeper/infrastructure/-/settings/integrations)
+## Environments
 
-## Collaborate with your team
+|                     | staging            | production         |
+|---------------------|--------------------|--------------------|
+| Name prefix         | `cloud-design-stg` | `cloud-design-prd` |
+| VPC                 | `10.10.0.0/16`     | `10.20.0.0/16`     |
+| State keys          | `staging/<module>/terraform.tfstate` | `production/<module>/terraform.tfstate` |
+| Registry scanning   | covered by production | manages it for both |
 
-* [Invite team members and collaborators](https://docs.gitlab.com/user/project/members/)
-* [Create a new merge request](https://docs.gitlab.com/user/project/merge_requests/creating_merge_requests/)
-* [Automatically close issues from merge requests](https://docs.gitlab.com/user/project/issues/managing_issues/#closing-issues-automatically)
-* [Enable merge request approvals](https://docs.gitlab.com/user/project/merge_requests/approvals/)
-* [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)
+Everything else (instance sizes, scaling, alarms) is the same. Every resource
+is also tagged `Environment = staging|production`.
 
-## Test and Deploy
+## Remote state
 
-Use the built-in continuous integration in GitLab.
+The states are in the S3 bucket set in `environments/<env>/backend.hcl`, one
+file per environment and module, encrypted, with S3 native locking
+(`use_lockfile`). The modules only declare `backend "s3" {}`: the bucket,
+region and key are given at `terraform init` by `scripts/tf.sh`.
 
-* [Get started with GitLab CI/CD](https://docs.gitlab.com/ci/quick_start/)
-* [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/user/application_security/sast/)
-* [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/topics/autodevops/requirements/)
-* [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/user/clusters/agent/)
-* [Set up protected environments](https://docs.gitlab.com/ci/environments/protected_environments/)
+## Credentials
 
-***
+No credentials are in this repository:
 
-# Editing this README
-
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
-
-## Suggestions for a good README
-
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
-
-## Name
-Choose a self-explaining name for your project.
-
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
-
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
-
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
-
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
+- AWS access comes from the environment (`AWS_ACCESS_KEY_ID`,
+  `AWS_SECRET_ACCESS_KEY`, `AWS_DEFAULT_REGION`). In GitLab they are masked,
+  protected group variables.
+- `alert_email` (monitoring) comes from `TF_VAR_alert_email`.
+- The database, RabbitMQ and Cognito passwords are generated by Terraform and
+  stored in AWS Secrets Manager; the services read them from there.
 
 ## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
 
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
+Terraform 1.11 or later.
 
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
+```
+scripts/tf.sh <staging|production> <module> <terraform command> [args...]
+```
 
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
+Apply an environment in this order (destroy in the reverse order):
 
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
+```
+export TF_VAR_alert_email=you@example.com
+for m in networking databases ecr messaging platform monitoring; do
+  scripts/tf.sh staging $m apply
+done
+```
 
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
+Between `ecr` and `messaging`, push the images to the environment's ECR
+repositories, otherwise the services cannot start. The `messaging` module
+reads the rabbit-queue image from the `ecr` state.
 
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
+Plan and apply a saved plan:
 
-## License
-For open source projects, say how it is licensed.
+```
+scripts/tf.sh staging networking plan -out=networking.tfplan
+scripts/tf.sh staging networking apply networking.tfplan
+```
 
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+`scripts/tf.sh` keeps one `.terraform/<env>/<module>` working directory per
+environment, so staging and production never share one.
+
+## Account-wide settings
+
+ECR's registry scanning configuration and the Amazon Inspector enabler exist
+once per AWS account and region. Only production manages them
+(`manage_registry_scanning = true`), with a filter (`cloud-design-*`) that
+covers both environments' repositories. Staging sets it to `false`, so
+destroying staging leaves scanning on.
+
+## Origin
+
+The modules come from the `cloud-design` project (`terraform/aymen/` and
+`terraform/houda/`). Changes made here:
+
+- partial `backend "s3" {}` instead of a hard-coded bucket and key
+- `terraform_remote_state` keys built from `var.environment`, bucket and
+  region from variables
+- `environment`, `state_bucket` and `state_region` variables, and an
+  `Environment` default tag, in every module
+- `messaging` reads its image from the `ecr` state (`container_image` is now
+  an optional override)
+- `ecr`: `manage_registry_scanning` and `scan_repository_filter` (see above)
+
+The module READMEs are the original ones and describe the resources; their
+commands refer to the old folder layout.

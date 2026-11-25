@@ -1,0 +1,15 @@
+# Terraform working directories (one per environment and module, see scripts/tf.sh)
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+crash.*.log
+
+# Local overrides that may hold secrets
+*.auto.tfvars
+secret.tfvars
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
