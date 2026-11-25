@@ -85,6 +85,32 @@ scripts/tf.sh staging networking apply networking.tfplan
 `scripts/tf.sh` keeps one `.terraform/<env>/<module>` working directory per
 environment, so staging and production never share one.
 
+## Pipeline
+
+`.gitlab-ci.yml` runs the steps in `scripts/ci.sh`:
+
+| Stage | Job | Runs on | When |
+|-------|-----|---------|------|
+| init | `init` | `docker`, `build` runner | every pipeline (backend init on `main`, providers only on merge requests) |
+| validate | `validate` | `docker`, `build` runner | every pipeline: `terraform fmt -check` and `terraform validate` |
+| plan | `plan:staging`, `plan:production` | `docker`, `build` runner | `main`: plans kept as artifacts (`plans/<env>/`, one `.txt` per module to review) |
+| apply-staging | `apply:staging` | protected `deploy` runner | `main`, after the plans |
+| approval | `approve:production` | protected `deploy` runner | manual: production waits until someone runs it |
+| apply-production | `apply:production` | protected `deploy` runner | after the approval |
+| destroy | `destroy:staging`, `destroy:production` | protected `deploy` runner | manual, optional |
+
+Merge requests only run `init` and `validate`: the AWS credentials are
+protected variables, so pipelines on unprotected branches never get them.
+
+On a fresh environment a module cannot be planned before the modules it reads
+are applied. `plan` marks it `deferred` and `apply` plans it right before
+applying it (the plan is printed in the job log). `apply` also re-plans a
+module when a module it depends on changed in the same run.
+
+The pipeline needs these GitLab CI/CD variables (masked, protected):
+`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_DEFAULT_REGION` and
+`TF_VAR_alert_email`.
+
 ## Account-wide settings
 
 ECR's registry scanning configuration and the Amazon Inspector enabler exist

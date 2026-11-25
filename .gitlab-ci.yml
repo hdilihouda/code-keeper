@@ -1,0 +1,162 @@
+# Infrastructure pipeline:
+#   Init -> Validate -> Plan -> Apply to Staging -> Approval -> Apply to Production
+# plus a manual destroy job per environment.
+#
+# Merge requests run Init and Validate only (no AWS access). The default branch
+# (main, protected) runs the whole pipeline: the AWS credentials are protected
+# variables, and the apply/destroy jobs run on the protected `deploy` runner.
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_COMMIT_BRANCH
+
+stages:
+  - init
+  - validate
+  - plan
+  - apply-staging
+  - approval
+  - apply-production
+  - destroy
+
+variables:
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+  TF_PLUGIN_CACHE_DIR: $CI_PROJECT_DIR/.terraform-plugin-cache
+
+default:
+  image:
+    name: hashicorp/terraform:1.17.2
+    entrypoint: [""]
+  tags: [docker, build]
+  before_script:
+    - apk add --no-cache bash >/dev/null
+    - mkdir -p "$TF_PLUGIN_CACHE_DIR"
+    - terraform version
+  cache:
+    key:
+      files: [modules/networking/.terraform.lock.hcl, modules/platform/.terraform.lock.hcl]
+    paths: [.terraform-plugin-cache/]
+    policy: pull
+
+# Jobs that need AWS access: only on the protected default branch.
+.on_main:
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true"
+
+.deploy:
+  tags: [deploy]
+  rules: !reference [.on_main, rules]
+
+# ---------- Init ----------
+init:
+  stage: init
+  cache:
+    key:
+      files: [modules/networking/.terraform.lock.hcl, modules/platform/.terraform.lock.hcl]
+    paths: [.terraform-plugin-cache/]
+    policy: pull-push
+  script:
+    - |
+      if [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ] && [ "$CI_COMMIT_REF_PROTECTED" = "true" ]; then
+        bash scripts/ci.sh init staging
+        bash scripts/ci.sh init production
+      else
+        # No AWS credentials outside protected branches: providers only.
+        for m in modules/*/; do terraform -chdir="$m" init -backend=false; done
+      fi
+
+# ---------- Validate ----------
+validate:
+  stage: validate
+  script:
+    - bash scripts/ci.sh validate
+
+# ---------- Plan ----------
+.plan:
+  stage: plan
+  rules: !reference [.on_main, rules]
+  script:
+    - bash scripts/ci.sh plan "$ENVIRONMENT"
+  artifacts:
+    name: plan-$ENVIRONMENT-$CI_COMMIT_SHORT_SHA
+    access: developer
+    expire_in: 1 week
+    paths: [plans/$ENVIRONMENT/]
+
+plan:staging:
+  extends: .plan
+  variables: {ENVIRONMENT: staging}
+
+plan:production:
+  extends: .plan
+  variables: {ENVIRONMENT: production}
+
+# ---------- Apply to Staging ----------
+apply:staging:
+  extends: .deploy
+  stage: apply-staging
+  needs: [validate, plan:staging]
+  resource_group: staging
+  environment:
+    name: staging
+    on_stop: destroy:staging
+  script:
+    - bash scripts/ci.sh apply staging
+
+# ---------- Approval ----------
+approve:production:
+  extends: .deploy
+  stage: approval
+  needs: [apply:staging]
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true"
+      when: manual
+      allow_failure: false
+  before_script: []
+  cache: []
+  script:
+    - echo "Production deployment approved by $GITLAB_USER_LOGIN"
+
+# ---------- Apply to Production ----------
+apply:production:
+  extends: .deploy
+  stage: apply-production
+  needs: [approve:production, plan:production]
+  resource_group: production
+  environment:
+    name: production
+    on_stop: destroy:production
+  script:
+    - bash scripts/ci.sh apply production
+
+# ---------- Destroy (manual) ----------
+.destroy:
+  extends: .deploy
+  stage: destroy
+  needs: []
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true"
+      when: manual
+      allow_failure: true # optional: does not block the pipeline
+  script:
+    - bash scripts/ci.sh destroy "$ENVIRONMENT"
+
+destroy:staging:
+  extends: .destroy
+  resource_group: staging
+  variables: {ENVIRONMENT: staging}
+  environment:
+    name: staging
+    action: stop
+
+destroy:production:
+  extends: .destroy
+  resource_group: production
+  variables: {ENVIRONMENT: production}
+  environment:
+    name: production
+    action: stop
