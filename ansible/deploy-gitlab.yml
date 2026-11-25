@@ -16,6 +16,11 @@
     # URL users type in the browser. Override per host (private/public IP or DNS name).
     gitlab_external_url: "http://{{ ansible_host | default(inventory_hostname) }}:{{ gitlab_http_port }}"
     gitlab_ready_timeout: 900
+    # Users created when missing. Existing users are left untouched.
+    gitlab_users:
+      - {username: aymen, name: Aymen, email: aymen@test.com, admin: true}
+      - {username: houda, name: Houda, email: houda@test.com, admin: true}
+      - {username: reviewer, name: Reviewer, email: reviewer@test.com, admin: false}
 
   tasks:
     # ---------- Dependencies ----------
@@ -131,3 +136,39 @@
         msg:
           - "GitLab is up at {{ gitlab_external_url }}"
           - "Initial root password: {{ gitlab_dir }}/config/initial_root_password (deleted by GitLab after 24h)"
+
+    # ---------- Users and authentication ----------
+    - name: Disable public sign-up and create the missing users
+      ansible.builtin.command:
+        argv:
+          - docker
+          - exec
+          - gitlab
+          - gitlab-rails
+          - runner
+          - |
+            require 'json'
+            require 'securerandom'
+            Gitlab::CurrentSettings.current_application_settings.update!(signup_enabled: false)
+            root = User.find_by_username('root')
+            JSON.parse('{{ gitlab_users | to_json }}').each do |h|
+              next if User.find_by_username(h['username'])
+              pw = SecureRandom.alphanumeric(20)
+              Users::CreateService.new(root, username: h['username'], name: h['name'], email: h['email'],
+                password: pw, password_confirmation: pw, admin: h['admin'], skip_confirmation: true,
+                organization_id: Organizations::Organization.default_organization.id).execute
+              raise "failed to create #{h['username']}" unless User.find_by_username(h['username'])
+              puts "CREATED #{h['username']} #{pw}"
+            end
+      register: gitlab_users_result
+      no_log: true
+      changed_when: "'CREATED ' in gitlab_users_result.stdout"
+
+    - name: Save the generated passwords on the host (not in git)
+      ansible.builtin.lineinfile:
+        path: "{{ gitlab_dir }}/user_passwords.txt"
+        line: "{{ item | regex_replace('^CREATED ', '') }}"
+        create: true
+        mode: "0600"
+      loop: "{{ gitlab_users_result.stdout_lines | select('match', '^CREATED ') | list }}"
+      no_log: true
