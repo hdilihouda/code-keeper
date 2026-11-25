@@ -18,15 +18,27 @@
     gitlab_ready_timeout: 900
     # Users created when missing. Existing users are left untouched.
     gitlab_users:
-      - {username: aymen, name: Aymen, email: aymen@test.com, admin: true}
-      - {username: houda, name: Houda, email: houda@test.com, admin: true}
-      - {username: reviewer, name: Reviewer, email: reviewer@test.com, admin: false}
+      - { username: aymen, name: Aymen, email: aymen@test.com, admin: true }
+      - { username: houda, name: Houda, email: houda@test.com, admin: true }
+      - {
+          username: reviewer,
+          name: Reviewer,
+          email: reviewer@test.com,
+          admin: false,
+        }
     #  - {username: hassaan, name: wahassaaan, email: wahaaassaaan@test.com, admin: oho ya ho}
     # Group, projects and who works in them.
-    gitlab_group: {path: code-keeper, name: Code-Keeper}
-    gitlab_projects: [ansible-gitlab, infrastructure, inventory-app, billing-app, api-gateway-app]
+    gitlab_group: { path: code-keeper, name: Code-Keeper }
+    gitlab_projects:
+      [
+        ansible-gitlab,
+        infrastructure,
+        inventory-app,
+        billing-app,
+        api-gateway-app,
+      ]
     # Access levels: 40 = Maintainer, 30 = Developer
-    gitlab_group_members: {aymen: 40, houda: 40, reviewer: 30}
+    gitlab_group_members: { aymen: 40, houda: 40, reviewer: 30 }
     # CI/CD: branches that are protected, environments, and group variables.
     gitlab_protected_branches: [main]
     gitlab_environments: [staging, production]
@@ -35,9 +47,42 @@
     # (export AWS_ACCESS_KEY_ID=... before running). A variable with no value is skipped.
     # protected = only exposed to pipelines on protected branches; masked = hidden in job logs.
     gitlab_ci_variables:
-      - {key: AWS_ACCESS_KEY_ID, value: "{{ lookup('env', 'AWS_ACCESS_KEY_ID') }}", protected: true, masked: true}
-      - {key: AWS_SECRET_ACCESS_KEY, value: "{{ lookup('env', 'AWS_SECRET_ACCESS_KEY') }}", protected: true, masked: true}
-      - {key: AWS_DEFAULT_REGION, value: "{{ lookup('env', 'AWS_DEFAULT_REGION') | default('us-east-1', true) }}", protected: true, masked: false}
+      - {
+          key: AWS_ACCESS_KEY_ID,
+          value: "{{ lookup('env', 'AWS_ACCESS_KEY_ID') }}",
+          protected: true,
+          masked: true,
+        }
+      - {
+          key: AWS_SECRET_ACCESS_KEY,
+          value: "{{ lookup('env', 'AWS_SECRET_ACCESS_KEY') }}",
+          protected: true,
+          masked: true,
+        }
+      - {
+          key: AWS_DEFAULT_REGION,
+          value: "{{ lookup('env', 'AWS_DEFAULT_REGION') | default('us-east-1', true) }}",
+          protected: true,
+          masked: false,
+        }
+    # Runners: Docker executor, registered on the group so every project can use them.
+    # The protected runner only picks up jobs on protected branches (use it for deploy jobs).
+    gitlab_runner_default_image: alpine:latest
+    # Path of the container engine socket on the host (rootless podman: /run/user/<uid>/podman/podman.sock)
+    # (set gitlab_runner_docker_sock per host in the inventory; default /var/run/docker.sock)
+    gitlab_runners:
+      - {
+          name: docker-build-runner,
+          tags: [docker, build],
+          protected: false,
+          run_untagged: false,
+        }
+      - {
+          name: docker-deploy-runner,
+          tags: [deploy],
+          protected: true,
+          run_untagged: false,
+        }
 
   tasks:
     # ---------- Dependencies ----------
@@ -66,14 +111,13 @@
         - name: Add Docker's apt repository
           ansible.builtin.apt_repository:
             repo: >-
-              deb [arch={{ 'arm64' if ansible_architecture == 'aarch64' else 'amd64' }}
-              signed-by=/etc/apt/keyrings/docker.asc]
-              https://download.docker.com/linux/ubuntu {{ ansible_distribution_release }} stable
+              deb [arch={{ 'arm64' if ansible_architecture == 'aarch64' else 'amd64' }} signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu {{ ansible_distribution_release }} stable
             state: present
 
         - name: Install Docker Engine and Compose
           ansible.builtin.apt:
-            name: [docker-ce, docker-ce-cli, containerd.io, docker-compose-plugin]
+            name:
+              [docker-ce, docker-ce-cli, containerd.io, docker-compose-plugin]
             state: present
             update_cache: true
 
@@ -302,3 +346,45 @@
     - name: Show what the CI/CD task did
       ansible.builtin.debug:
         var: gitlab_cicd.stdout_lines
+
+    # ---------- GitLab Runners ----------
+    - name: Create the runner directories
+      ansible.builtin.file:
+        path: "{{ gitlab_dir }}/runner/config"
+        state: directory
+        mode: "0755"
+
+    - name: Write docker-compose.yml for the GitLab Runner
+      ansible.builtin.copy:
+        dest: "{{ gitlab_dir }}/runner/docker-compose.yml"
+        mode: "0644"
+        content: |
+          services:
+            gitlab-runner:
+              image: gitlab/gitlab-runner:latest
+              container_name: gitlab-runner
+              restart: always
+              security_opt:
+                - label=disable
+              volumes:
+                - './config:/etc/gitlab-runner'
+                - '{{ gitlab_runner_docker_sock | default("/var/run/docker.sock") }}:/var/run/docker.sock'
+
+    - name: Check whether the runner container is already running
+      ansible.builtin.command: docker inspect -f '{% raw %}{{.State.Running}}{% endraw %}' gitlab-runner
+      register: runner_state
+      changed_when: false
+      failed_when: false
+
+    - name: Start the GitLab Runner container
+      ansible.builtin.command:
+        cmd: docker compose -f {{ gitlab_dir }}/runner/docker-compose.yml up -d
+      register: runner_up
+      changed_when: runner_state.stdout | trim != 'true' or runner_up.stderr is search('Recreat')
+
+    - name: Create and register each runner
+      ansible.builtin.include_tasks: tasks/register-runner.yml
+      loop: "{{ gitlab_runners }}"
+      loop_control:
+        loop_var: gitlab_runner
+        label: "{{ gitlab_runner.name }}"

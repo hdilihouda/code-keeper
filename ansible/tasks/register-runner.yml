@@ -1,0 +1,55 @@
+---
+# Registers one runner (item: gitlab_runner) as a group runner of the GitLab group.
+# Skipped when the runner is already in the runner container's config.toml.
+- name: "Runner {{ gitlab_runner.name }}: check if it is already registered"
+  ansible.builtin.command: grep -q 'name = "{{ gitlab_runner.name }}"' {{ gitlab_dir }}/runner/config/config.toml
+  register: runner_known
+  changed_when: false
+  failed_when: false
+
+- name: "Runner {{ gitlab_runner.name }}: create it in GitLab and register it"
+  when: runner_known.rc != 0
+  block:
+    - name: Create the runner in GitLab (replaces a half-registered one) and print its token
+      ansible.builtin.command:
+        argv:
+          - docker
+          - exec
+          - gitlab
+          - gitlab-rails
+          - runner
+          - |
+            require 'json'
+            root = User.find_by_username('root')
+            group = Group.find_by_full_path(JSON.parse('{{ gitlab_group | to_json }}')['path'])
+            h = JSON.parse('{{ gitlab_runner | to_json }}')
+            Ci::Runner.where(description: h['name']).destroy_all
+            r = Ci::Runners::CreateRunnerService.new(user: root, params: {
+                  runner_type: 'group_type', scope: group, description: h['name'],
+                  tag_list: h['tags'], run_untagged: h['run_untagged'],
+                  access_level: h['protected'] ? 'ref_protected' : 'not_protected'}).execute
+            raise "runner: #{r.message}" unless r.success?
+            puts "RUNNER_TOKEN #{r.payload[:runner].token}"
+      register: runner_created
+      no_log: true
+
+    - name: Register the runner with the Docker executor
+      ansible.builtin.command:
+        argv:
+          - docker
+          - exec
+          - -e
+          - RUNNER_TOKEN
+          - gitlab-runner
+          - sh
+          - -c
+          - >-
+            gitlab-runner register --non-interactive
+            --url {{ gitlab_external_url }}
+            --token "$RUNNER_TOKEN"
+            --executor docker
+            --docker-image {{ gitlab_runner_default_image }}
+            --description {{ gitlab_runner.name }}
+      environment:
+        RUNNER_TOKEN: "{{ runner_created.stdout_lines | select('match', '^RUNNER_TOKEN ') | first | regex_replace('^RUNNER_TOKEN ', '') }}"
+      no_log: true
