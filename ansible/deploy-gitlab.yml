@@ -61,9 +61,16 @@
         }
       - {
           key: AWS_DEFAULT_REGION,
-          value: "{{ lookup('env', 'AWS_DEFAULT_REGION') | default('us-east-1', true) }}",
+          value: "{{ lookup('env', 'AWS_DEFAULT_REGION') | default('eu-north-1', true) }}",
           protected: true,
           masked: false,
+        }
+      # Read by the infrastructure pipeline's monitoring module (alarm emails).
+      - {
+          key: TF_VAR_alert_email,
+          value: "{{ lookup('env', 'TF_VAR_alert_email') }}",
+          protected: true,
+          masked: true,
         }
     # Runners: Docker executor, registered on the group so every project can use them.
     # The protected runner only picks up jobs on protected branches (use it for deploy jobs).
