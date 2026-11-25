@@ -1,22 +1,82 @@
 ---
-- name: Deploy GitLab CE via Docker without sudo
-  hosts: 10.1.15.3
-  connection: local
+# Installs GitLab CE (and what it needs) on every host of the `gitlab` group.
+#   local laptop : ansible-playbook -i inventory.ini deploy-gitlab.yml
+#   AWS EC2      : uncomment the EC2 host in inventory.ini, then run the same command
+- name: Deploy GitLab CE with Docker Compose
+  hosts: gitlab
   gather_facts: true
 
   vars:
-    gitlab_dir: "{{ lookup('env', 'HOME') }}/gitlab-docker"
+    gitlab_dir: "{{ ansible_env.HOME }}/gitlab-docker"
+    gitlab_image: gitlab/gitlab-ce:latest
+    gitlab_hostname: localhost
+    gitlab_http_port: 8929
+    gitlab_https_port: 8443
+    gitlab_ssh_port: 2224
+    # URL users type in the browser. Override per host (private/public IP or DNS name).
+    gitlab_external_url: "http://{{ ansible_host | default(inventory_hostname) }}:{{ gitlab_http_port }}"
+    gitlab_ready_timeout: 900
 
   tasks:
+    # ---------- Dependencies ----------
+    - name: Check whether Docker with the Compose plugin is already usable
+      ansible.builtin.command: docker compose version
+      register: docker_check
+      changed_when: false
+      failed_when: false
+
+    - name: Install Docker Engine and the Compose plugin (only when missing)
+      when: docker_check.rc != 0
+      become: true
+      block:
+        - name: Install the packages needed to add Docker's apt repository
+          ansible.builtin.apt:
+            name: [ca-certificates, curl, gnupg]
+            state: present
+            update_cache: true
+
+        - name: Add Docker's official GPG key
+          ansible.builtin.get_url:
+            url: https://download.docker.com/linux/ubuntu/gpg
+            dest: /etc/apt/keyrings/docker.asc
+            mode: "0644"
+
+        - name: Add Docker's apt repository
+          ansible.builtin.apt_repository:
+            repo: >-
+              deb [arch={{ 'arm64' if ansible_architecture == 'aarch64' else 'amd64' }}
+              signed-by=/etc/apt/keyrings/docker.asc]
+              https://download.docker.com/linux/ubuntu {{ ansible_distribution_release }} stable
+            state: present
+
+        - name: Install Docker Engine and Compose
+          ansible.builtin.apt:
+            name: [docker-ce, docker-ce-cli, containerd.io, docker-compose-plugin]
+            state: present
+            update_cache: true
+
+        - name: Start Docker and enable it at boot
+          ansible.builtin.service:
+            name: docker
+            state: started
+            enabled: true
+
+        - name: Let the deploy user run docker without sudo
+          ansible.builtin.user:
+            name: "{{ ansible_user_id }}"
+            groups: docker
+            append: true
+
+        - name: Apply the new group membership to this run
+          ansible.builtin.meta: reset_connection
+
+    # ---------- GitLab ----------
     - name: Create GitLab persistent directories
       ansible.builtin.file:
         path: "{{ gitlab_dir }}/{{ item }}"
         state: directory
         mode: "0755"
-      loop:
-        - config
-        - logs
-        - data
+      loop: [config, logs, data]
 
     - name: Write docker-compose.yml for GitLab CE
       ansible.builtin.copy:
@@ -25,29 +85,49 @@
         content: |
           services:
             gitlab:
-              image: gitlab/gitlab-ce:latest
+              image: {{ gitlab_image }}
               container_name: gitlab
               restart: always
-              hostname: 'localhost'
+              hostname: '{{ gitlab_hostname }}'
               environment:
                 GITLAB_OMNIBUS_CONFIG: |
-                  external_url 'http://10.1.15.3:8929'
-                  gitlab_rails['gitlab_shell_ssh_port'] = 2224
+                  external_url '{{ gitlab_external_url }}'
+                  gitlab_rails['gitlab_shell_ssh_port'] = {{ gitlab_ssh_port }}
               ports:
-                - '8929:8929'
-                - '8443:443'
-                - '2224:22'
+                - '{{ gitlab_http_port }}:{{ gitlab_http_port }}'
+                - '{{ gitlab_https_port }}:443'
+                - '{{ gitlab_ssh_port }}:22'
               volumes:
                 - './config:/etc/gitlab'
                 - './logs:/var/log/gitlab'
                 - './data:/var/opt/gitlab'
               shm_size: '256m'
 
+    - name: Check whether the GitLab container is already running
+      ansible.builtin.command: docker inspect -f '{% raw %}{{.State.Running}}{% endraw %}' gitlab
+      register: gitlab_state
+      changed_when: false
+      failed_when: false
+
     - name: Start GitLab CE container with Docker Compose
       ansible.builtin.command:
         cmd: docker compose -f {{ gitlab_dir }}/docker-compose.yml up -d
       register: compose_up
-      changed_when: "'Started' in compose_up.stdout or 'Created' in compose_up.stdout or 'Pulling' in compose_up.stdout"
+      # up -d recreates the container when the compose file changed, and starts it when stopped
+      changed_when: gitlab_state.stdout | trim != 'true' or compose_up.stderr is search('Recreat')
 
+    # ---------- Readiness ----------
+    - name: Wait until GitLab answers (first boot takes several minutes)
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ gitlab_http_port }}/users/sign_in"
+        status_code: [200, 302]
+      register: gitlab_up
+      until: gitlab_up.status is defined and gitlab_up.status in [200, 302]
+      retries: "{{ (gitlab_ready_timeout / 10) | int }}"
+      delay: 10
 
-      
+    - name: Show how to reach GitLab
+      ansible.builtin.debug:
+        msg:
+          - "GitLab is up at {{ gitlab_external_url }}"
+          - "Initial root password: {{ gitlab_dir }}/config/initial_root_password (deleted by GitLab after 24h)"
