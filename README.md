@@ -34,30 +34,32 @@ flowchart LR
 | `users` | Disables public sign-up, creates the users `aymen`, `houda` (admins) and `reviewer`; generated passwords go to `~/gitlab-docker/user_passwords.txt` on the host (mode 0600), never to git |
 | `projects` | Creates the private `code-keeper` group and its projects `ansible-gitlab`, `infrastructure`, `inventory-app`, `billing-app`, `api-gateway-app`; aymen and houda are Maintainers, reviewer is Developer; a merge request can only be merged when its pipeline passed and all discussions are resolved |
 | `cicd` | Protects `main` on every project (Maintainers push and merge, no force push), creates the `staging` and `production` environments, sets the group CI/CD variables (protected and masked) |
-| `runners` | Starts the `gitlab-runner` container and registers two group runners with the Docker executor (below), up to 4 jobs at a time |
+| `runners` | Starts the `gitlab-runner` container and registers two group runners with the Docker executor (below), up to 4 jobs at a time; a runner whose settings changed in the playbook is registered again |
 
 ### Runners
 
 | Runner | Tags | Protected | Used by |
 |--------|------|-----------|---------|
-| `docker-build-runner` | `docker`, `build` | no | build, test, scan, plan jobs on any branch and merge request |
-| `docker-deploy-runner` | `deploy` | yes | apply / deploy / destroy jobs; only takes jobs on protected branches (`main`) |
+| `docker-build-runner` | `docker`, `build` | no | build, test, scan, plan jobs on any branch and merge request; **privileged**, for the applications' Docker-in-Docker jobs (image build, integration tests) |
+| `docker-deploy-runner` | `deploy` | yes | apply / deploy / destroy jobs; only takes jobs on protected branches (`main`); not privileged |
 
 Neither runner takes untagged jobs, so every job states where it runs, and a
 deploy job can never run from an unprotected branch.
 
 ### CI/CD variables
 
-Set on the `code-keeper` group, so every project's pipeline gets them. All are
-**protected** (only pipelines on protected branches receive them); the secret
-ones are also **masked** (hidden in job logs).
+Set on the `code-keeper` group, so every project's pipeline gets them.
+**Protected** variables only reach pipelines on protected branches; **masked**
+ones are hidden in job logs.
 
-| Variable | Masked | Value comes from |
-|----------|--------|------------------|
-| `AWS_ACCESS_KEY_ID` | yes | `$AWS_ACCESS_KEY_ID` on the operator's machine |
-| `AWS_SECRET_ACCESS_KEY` | yes | `$AWS_SECRET_ACCESS_KEY` |
-| `AWS_DEFAULT_REGION` | no | `$AWS_DEFAULT_REGION`, default `eu-north-1` |
-| `TF_VAR_alert_email` | yes | `$TF_VAR_alert_email` |
+| Variable | Protected | Masked | Value comes from | Used by |
+|----------|-----------|--------|------------------|---------|
+| `AWS_ACCESS_KEY_ID` | yes | yes | `$AWS_ACCESS_KEY_ID` on the operator's machine | infrastructure, application deploys |
+| `AWS_SECRET_ACCESS_KEY` | yes | yes | `$AWS_SECRET_ACCESS_KEY` | infrastructure, application deploys |
+| `AWS_DEFAULT_REGION` | yes | no | `$AWS_DEFAULT_REGION`, default `eu-north-1` | all |
+| `TF_VAR_alert_email` | yes | yes | `$TF_VAR_alert_email` | infrastructure (alarm emails) |
+| `ECR_REGISTRY` | no | no | `$ECR_REGISTRY` (`<account>.dkr.ecr.<region>.amazonaws.com`) | applications (image names, also on merge requests) |
+| `SNYK_TOKEN` | no | yes | `$SNYK_TOKEN` | applications' Snyk scans (also on merge requests) |
 
 Values are read from the environment when the playbook runs; a variable that
 is not exported is skipped and keeps its current value in GitLab.
@@ -100,6 +102,7 @@ requirements.txt            Ansible version for the control machine
    ```
    export AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... AWS_DEFAULT_REGION=eu-north-1
    export TF_VAR_alert_email=you@example.com
+   export ECR_REGISTRY=<account>.dkr.ecr.eu-north-1.amazonaws.com SNYK_TOKEN=...
    ```
 
 3. Run it:

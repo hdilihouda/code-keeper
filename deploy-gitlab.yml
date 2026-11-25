@@ -71,6 +71,22 @@
           protected: true,
           masked: true,
         }
+      # Registry the application pipelines push to (<account>.dkr.ecr.<region>.amazonaws.com).
+      # Not secret, not protected: merge request pipelines also name their image with it.
+      - {
+          key: ECR_REGISTRY,
+          value: "{{ lookup('env', 'ECR_REGISTRY') }}",
+          protected: false,
+          masked: false,
+        }
+      # Read by the application pipelines' Snyk scan jobs. Not protected: the
+      # scans also run on merge requests from unprotected branches.
+      - {
+          key: SNYK_TOKEN,
+          value: "{{ lookup('env', 'SNYK_TOKEN') }}",
+          protected: false,
+          masked: true,
+        }
     # Runners: Docker executor, registered on the group so every project can use them.
     # The protected runner only picks up jobs on protected branches (use it for deploy jobs).
     gitlab_runner_default_image: alpine:latest
@@ -79,17 +95,21 @@
     # Path of the container engine socket on the host (rootless podman: /run/user/<uid>/podman/podman.sock)
     # (set gitlab_runner_docker_sock per host in the inventory; default /var/run/docker.sock)
     gitlab_runners:
+      # privileged: the application pipelines build and test images with
+      # Docker-in-Docker (docker:dind service), which needs a privileged container.
       - {
           name: docker-build-runner,
           tags: [docker, build],
           protected: false,
           run_untagged: false,
+          privileged: true,
         }
       - {
           name: docker-deploy-runner,
           tags: [deploy],
           protected: true,
           run_untagged: false,
+          privileged: false,
         }
 
   tasks:
@@ -411,7 +431,10 @@
 
     - name: Create and register each runner
       tags: [runners]
-      ansible.builtin.include_tasks: tasks/register-runner.yml
+      ansible.builtin.include_tasks:
+        file: tasks/register-runner.yml
+        apply:
+          tags: [runners] # so --tags runners also runs the included tasks
       loop: "{{ gitlab_runners }}"
       loop_control:
         loop_var: gitlab_runner
@@ -421,7 +444,17 @@
     # The default 1 makes build jobs wait while a long deploy job runs.
     - name: Let the runners run several jobs at the same time
       tags: [runners]
-      ansible.builtin.lineinfile:
-        path: "{{ gitlab_dir }}/runner/config/config.toml"
-        regexp: '^concurrent\s*='
-        line: "concurrent = {{ gitlab_runner_concurrent }}"
+      # Edited inside the container: on a Docker host config.toml belongs to root.
+      ansible.builtin.command:
+        argv:
+          - docker
+          - exec
+          - gitlab-runner
+          - sh
+          - -c
+          - >-
+            grep -qx 'concurrent = {{ gitlab_runner_concurrent }}' /etc/gitlab-runner/config.toml
+            && echo unchanged
+            || sed -i 's/^concurrent *=.*/concurrent = {{ gitlab_runner_concurrent }}/' /etc/gitlab-runner/config.toml
+      register: runner_concurrent
+      changed_when: "'unchanged' not in runner_concurrent.stdout"
