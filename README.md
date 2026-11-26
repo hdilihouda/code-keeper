@@ -25,18 +25,34 @@ repository):
 | `billing-app` | Houda | CI + CD |
 | `api-gateway-app` | Houda | CI + CD |
 
+### Where the work lives
+
+All five repositories are in the `code-keeper` group of our GitLab
+(`http://<gitlab-host>:8929/code-keeper/<repository>`), each with its own
+README (setup, usage, diagrams) and pipeline:
+
+| Repository | What is in it |
+|------------|---------------|
+| [`ansible-gitlab`](http://10.1.15.3:8929/code-keeper/ansible-gitlab) | `deploy-gitlab.yml`: Docker, GitLab CE, users, group and projects, protected branches, CI/CD variables, the two runners |
+| [`infrastructure`](http://10.1.15.3:8929/code-keeper/infrastructure) | the six Terraform modules, `environments/staging` and `environments/production`, the infrastructure pipeline, the RabbitMQ image, `bootstrap/` (least-privilege IAM) |
+| [`inventory-app`](http://10.1.15.3:8929/code-keeper/inventory-app), [`billing-app`](http://10.1.15.3:8929/code-keeper/billing-app), [`api-gateway-app`](http://10.1.15.3:8929/code-keeper/api-gateway-app) | each application's code, tests, Dockerfile and CI/CD pipeline |
+
+The `ansible/` and `terraform/` folders of this repository are the starting
+point (the `cloud-design` project and the first playbook); the maintained
+versions are in `ansible-gitlab` and `infrastructure`.
+
 ---
 
 ## Aymen's tasks
 
 ### Task 1: Deploy GitLab with Ansible
 
-- [ ] Write an Ansible playbook that installs GitLab and all its dependencies
-- [ ] Configure user authentication: create the users (Aymen, Houda,
+- [x] Write an Ansible playbook that installs GitLab and all its dependencies
+- [x] Configure user authentication: create the users (Aymen, Houda,
       reviewer) and disable public sign-up
-- [ ] Configure the project settings: group, the 5 projects, merge requests
+- [x] Configure the project settings: group, the 5 projects, merge requests
       and code reviews
-- [ ] Configure the CI/CD settings: protected variables, protected branches,
+- [x] Configure the CI/CD settings: protected variables, protected branches,
       environments
 - [ ] Deploy GitLab on the cloud (AWS EC2) with the playbook and make it
       reachable by both team members
@@ -44,41 +60,41 @@ repository):
 
 ### Task 2: GitLab Runners
 
-- [ ] Add the Runner installation and registration to the Ansible playbook
-- [ ] Use the Docker executor, with tags so that each job runs on the right
+- [x] Add the Runner installation and registration to the Ansible playbook
+- [x] Use the Docker executor, with tags so that each job runs on the right
       runner
-- [ ] Use a protected runner for the deploy jobs, so that it only runs on
+- [x] Use a protected runner for the deploy jobs, so that it only runs on
       protected branches
 - [ ] Check that every pipeline runs on our own Runners
 
 ### Task 3: Two Terraform environments (staging and production)
 
-- [ ] Move the `cloud-design` Terraform code into the independent
+- [x] Move the `cloud-design` Terraform code into the independent
       `infrastructure` repository
-- [ ] Create the `staging` and `production` environments with the same
+- [x] Create the `staging` and `production` environments with the same
       design, resources and services
-- [ ] Store the Terraform state remotely, with one state per environment
-- [ ] Take no credentials from the Terraform files: everything comes from
+- [x] Store the Terraform state remotely, with one state per environment
+- [x] Take no credentials from the Terraform files: everything comes from
       variables or secrets
 
 ### Task 4: Infrastructure pipeline
 
-- [ ] `Init`: initialize the working directory, download the providers and
+- [x] `Init`: initialize the working directory, download the providers and
       set up the backend
-- [ ] `Validate`: run `terraform fmt -check` and `terraform validate`
-- [ ] `Plan`: create the execution plan and keep it as an artifact so it can
+- [x] `Validate`: run `terraform fmt -check` and `terraform validate`
+- [x] `Plan`: create the execution plan and keep it as an artifact so it can
       be reviewed
-- [ ] `Apply to Staging`: create, update or delete the staging resources
-- [ ] `Approval`: add a manual approval step before production
+- [x] `Apply to Staging`: create, update or delete the staging resources
+- [x] `Approval`: add a manual approval step before production
 - [ ] `Apply to Production`: create, update or delete the production
       resources
-- [ ] Add a manual `destroy` job to delete an environment
+- [x] Add a manual `destroy` job to delete an environment
 
 ### Task 5: Infrastructure security and bonus
 
-- [ ] Only run the pipeline's apply jobs on protected branches
+- [x] Only run the pipeline's apply jobs on protected branches
 - [ ] Give the pipeline's AWS account the least privilege it needs
-- [ ] Store all credentials as masked and protected GitLab variables
+- [x] Store all credentials as masked and protected GitLab variables
 - [ ] Bonus: run `tfsec` in the pipeline
 - [ ] Bonus: run `Infracost` to estimate the cost of each change
 - [ ] Bonus: use `Terragrunt` to manage the environments
