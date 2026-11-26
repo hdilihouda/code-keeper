@@ -77,6 +77,8 @@ requirements.txt            Ansible version for the control machine
 .gitlab-ci.yml              syntax check and task list on every merge request and on main
 renovate.json               Renovate configuration (dependency updates)
 terraform/                  the AWS EC2 host (instance, security group, fixed IP) + generated inventory.ec2.ini
+scripts/up.sh               builds everything: EC2 host, GitLab + runners (restores the latest backup on a new host), optionally both environments
+scripts/down.sh             tears everything down: GitLab backup, production, staging, EC2 host
 ```
 
 ## Prerequisites
@@ -206,6 +208,29 @@ each job page shows which runner ran it.
   (`api`, `write_repository`) as the masked variable `RENOVATE_TOKEN`, then a
   pipeline schedule on `main` with `RENOVATE=true`.
 - Versions are pinned (`requirements.txt`), so nothing changes unreviewed.
+
+## Build it all, tear it all down
+
+Two scripts drive the steps above, with an AWS administrator's credentials
+exported (the pipeline user cannot create or delete EC2 instances):
+
+```
+scripts/up.sh            # EC2 host + GitLab + runners
+scripts/up.sh --infra    # ... + staging and production (export TF_VAR_alert_email)
+scripts/down.sh          # backup GitLab, destroy production, staging and the host
+scripts/down.sh --keep-gitlab   # only the environments (the most expensive part)
+```
+
+`up.sh` only creates what is missing, so it is safe to run again. It adds the
+current machine's IP to the networks allowed to reach GitLab (plus
+`ALLOWED_CIDRS="a.b.c.d/32,..."`), never removes one. It restores the latest
+backup from `~/gitlab-backups` only on a new host, never over a running
+GitLab. A host created by someone else needs their SSH key in
+`~/.ssh/gitlab-ec2`.
+
+`down.sh` asks you to type `destroy`. It keeps the S3 state bucket, the IAM
+users and `~/gitlab-backups`; the databases' data and the images are lost
+(the pipelines rebuild the images).
 
 ## Moving GitLab to another host
 
