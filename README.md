@@ -176,10 +176,12 @@ environment, so staging and production never share one.
 Merge requests only run `init` and `validate`: the AWS credentials are
 protected variables, so pipelines on unprotected branches never get them.
 
-On a fresh environment a module cannot be planned before the modules it reads
-are applied. `plan` marks it `deferred` and `apply` plans it right before
-applying it (the plan is printed in the job log). `apply` also re-plans a
-module when a module it depends on changed in the same run.
+A module reads the outputs of the modules it depends on, so it cannot be
+planned before they are applied: on a fresh environment, or when a module it
+depends on has changes in the same run (it may add or change an output).
+`plan` marks such a module `deferred` and `apply` plans it right after its
+dependencies are applied (the plan is printed in the job log). `apply` also
+re-plans a module when a module it depends on changed in the same run.
 
 The pipeline needs these GitLab CI/CD variables, set on the group by the
 `ansible-gitlab` playbook: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,

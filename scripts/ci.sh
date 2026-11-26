@@ -78,6 +78,9 @@ cmd_plan() {
     local why=""
     for d in ${deps[$m]}; do
       if [ "${status[$d]}" = deferred ]; then why="$d is deferred"; break; fi
+      # A plan made now would read $d's outputs before its changes are applied
+      # (and fail on an output it is adding): plan it after $d is applied.
+      if [ "${status[$d]}" = changes ]; then why="$d changes in this run"; break; fi
       if not_applied "$env" "$d"; then why="$d is not applied yet"; break; fi
     done
     if [ -n "$why" ]; then
