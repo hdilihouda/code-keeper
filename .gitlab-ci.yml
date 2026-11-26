@@ -32,6 +32,7 @@ syntax:
   stage: validate
   script:
     - ansible-playbook --syntax-check deploy-gitlab.yml
+    - ansible-playbook --syntax-check backup-gitlab.yml
 
 list-tasks:
   extends: .checks

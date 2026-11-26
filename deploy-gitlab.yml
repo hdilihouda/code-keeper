@@ -1,14 +1,19 @@
 ---
 # Installs GitLab CE (and what it needs) on every host of the `gitlab` group.
 #   local laptop : ansible-playbook deploy-gitlab.yml        (inventory.ini via ansible.cfg)
-#   AWS EC2      : fill in the EC2 host in inventory.ini, then run the same command
+#   AWS EC2      : ansible-playbook -i inventory.ec2.ini deploy-gitlab.yml   (inventory from terraform/)
+#   moving GitLab: backup-gitlab.yml on the old host, then this playbook on the new
+#                  one with -e gitlab_restore_backup=<tar> -e gitlab_restore_secrets=<json>
 - name: Deploy GitLab CE with Docker Compose
   hosts: gitlab
   gather_facts: true
 
   vars:
     gitlab_dir: "{{ ansible_facts['env']['HOME'] }}/gitlab-docker"
-    gitlab_image: gitlab/gitlab-ce:latest
+    # Pinned versions: a backup only restores into the same GitLab version, and
+    # an upgrade must be a reviewed change (Renovate proposes it).
+    gitlab_image: gitlab/gitlab-ce:19.6.1-ce.0
+    gitlab_runner_image: gitlab/gitlab-runner:v19.6.1
     gitlab_hostname: localhost
     gitlab_http_port: 8929
     gitlab_https_port: 8443
@@ -16,6 +21,10 @@
     # URL users type in the browser. Override per host (private/public IP or DNS name).
     gitlab_external_url: "http://{{ ansible_host | default(inventory_hostname) }}:{{ gitlab_http_port }}"
     gitlab_ready_timeout: 900
+    # Restore a backup made by backup-gitlab.yml (paths on the machine running
+    # Ansible). Both or neither; done once per backup file.
+    gitlab_restore_backup: ""
+    gitlab_restore_secrets: ""
     # Users created when missing. Existing users are left untouched.
     gitlab_users:
       - { username: aymen, name: Aymen, email: aymen@test.com, admin: true }
@@ -236,6 +245,16 @@
           - "GitLab is up at {{ gitlab_external_url }}"
           - "Initial root password: {{ gitlab_dir }}/config/initial_root_password (deleted by GitLab after 24h)"
 
+    # ---------- Restore (optional) ----------
+    # Before the configuration below, which then runs over the restored data.
+    - name: Restore a backup of another GitLab
+      tags: [restore]
+      when: gitlab_restore_backup | length > 0
+      ansible.builtin.include_tasks:
+        file: tasks/restore-backup.yml
+        apply:
+          tags: [restore]
+
     # ---------- Users and authentication ----------
     - name: Disable public sign-up and create the missing users
       tags: [users]
@@ -406,7 +425,7 @@
         content: |
           services:
             gitlab-runner:
-              image: gitlab/gitlab-runner:latest
+              image: {{ gitlab_runner_image }}
               container_name: gitlab-runner
               restart: always
               security_opt:

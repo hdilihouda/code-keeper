@@ -68,7 +68,9 @@ is not exported is skipped and keeps its current value in GitLab.
 
 ```
 deploy-gitlab.yml           the playbook (variables at the top)
+backup-gitlab.yml           backs up a GitLab and copies the backup to the Ansible machine
 tasks/register-runner.yml   creates and registers one runner (looped over the runners)
+tasks/restore-backup.yml    restores a backup into a new GitLab (deploy-gitlab.yml -e gitlab_restore_backup=...)
 inventory.ini               the GitLab host(s): local machine or EC2
 ansible.cfg                 uses inventory.ini by default
 requirements.txt            Ansible version for the control machine
@@ -205,14 +207,38 @@ each job page shows which runner ran it.
   pipeline schedule on `main` with `RENOVATE=true`.
 - Versions are pinned (`requirements.txt`), so nothing changes unreviewed.
 
+## Moving GitLab to another host
+
+A new GitLab starts empty. To keep everything (repositories, users and their
+passwords, merge requests, pipelines and job logs, CI/CD variables), back up
+the old one and restore it on the new one, both with Ansible:
+
+```
+# 1. on the old host: backup + gitlab-secrets.json copied to ~/gitlab-backups (mode 0600)
+ansible-playbook backup-gitlab.yml
+
+# 2. on the new host (here EC2, created by terraform/): install, restore, configure
+ansible-playbook -i inventory.ec2.ini deploy-gitlab.yml \
+  -e gitlab_restore_backup=~/gitlab-backups/<timestamp>_<date>_19.6.1_gitlab_backup.tar \
+  -e gitlab_restore_secrets=~/gitlab-backups/gitlab-secrets.json
+```
+
+The restore runs right after GitLab is up and before the configuration tasks,
+which then run over the restored data (the runners are registered again for
+the new host). It checks that the backup comes from the same GitLab version
+as `gitlab_image`, and runs once per backup (a `restored-<backup>` marker is
+left in `~/gitlab-docker`). Do not push to the old GitLab after the backup,
+then point the git remotes to the new one:
+`git remote set-url origin http://<new host>:8929/code-keeper/<repository>.git`.
+
+`gitlab-secrets.json` decrypts the CI/CD variables: keep it, and the backup,
+out of git and readable only by you.
+
 ## Updating GitLab and the runner
 
-The images use the `latest` tag. To update, on the host:
-
-```
-docker compose -f ~/gitlab-docker/docker-compose.yml pull && docker compose -f ~/gitlab-docker/docker-compose.yml up -d
-docker compose -f ~/gitlab-docker/runner/docker-compose.yml pull && docker compose -f ~/gitlab-docker/runner/docker-compose.yml up -d
-```
-
-Back up first (`docker exec gitlab gitlab-backup create`), and follow
-GitLab's upgrade path when jumping major versions.
+The versions are pinned in `deploy-gitlab.yml` (`gitlab_image`,
+`gitlab_runner_image`): a backup only restores into the same version, and an
+upgrade is a reviewed change. Renovate proposes each new GitLab and Runner
+version as a merge request (one minor version at a time). To upgrade: back up
+(`ansible-playbook backup-gitlab.yml`), merge the version change, run the
+playbook again. Follow GitLab's upgrade path when jumping versions.

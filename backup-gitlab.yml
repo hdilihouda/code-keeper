@@ -1,0 +1,78 @@
+---
+# Backs up the GitLab of the `gitlab` hosts and copies the backup to the
+# machine running Ansible, ready to be restored on another host:
+#
+#   ansible-playbook backup-gitlab.yml                    # the GitLab in inventory.ini
+#   ansible-playbook -i inventory.ec2.ini deploy-gitlab.yml \
+#     -e gitlab_restore_backup=~/gitlab-backups/<file>_gitlab_backup.tar \
+#     -e gitlab_restore_secrets=~/gitlab-backups/gitlab-secrets.json
+#
+# The backup holds the database (users, password hashes, merge requests,
+# pipelines, encrypted CI/CD variables) and the repositories; gitlab-secrets.json
+# holds the keys that decrypt the variables. Both stay outside git, in a
+# directory only the current user can read.
+- name: Back up GitLab
+  hosts: gitlab
+  gather_facts: false
+
+  vars:
+    gitlab_backup_dest: "{{ lookup('env', 'HOME') }}/gitlab-backups"
+
+  tasks:
+    - name: Create the backup (the repositories are copied first, so GitLab keeps running)
+      ansible.builtin.command: docker exec gitlab gitlab-backup create STRATEGY=copy
+      changed_when: true
+
+    - name: Find the backup just made
+      ansible.builtin.command: docker exec gitlab sh -c 'ls -t /var/opt/gitlab/backups/*_gitlab_backup.tar | head -1'
+      register: backup_path
+      changed_when: false
+
+    - name: Copy the backup and the secrets out of the container
+      ansible.builtin.shell: |
+        set -e
+        mkdir -p -m 0700 /tmp/gitlab-backup-export
+        docker cp "gitlab:{{ backup_path.stdout }}" /tmp/gitlab-backup-export/
+        docker cp gitlab:/etc/gitlab/gitlab-secrets.json /tmp/gitlab-backup-export/
+        chmod 0600 /tmp/gitlab-backup-export/*
+      changed_when: true
+
+    - name: Create the destination directory on the Ansible machine
+      delegate_to: localhost
+      ansible.builtin.file:
+        path: "{{ gitlab_backup_dest }}"
+        state: directory
+        mode: "0700"
+
+    - name: Fetch the backup and the secrets
+      ansible.builtin.fetch:
+        src: "/tmp/gitlab-backup-export/{{ item }}"
+        dest: "{{ gitlab_backup_dest }}/"
+        flat: true
+      loop:
+        - "{{ backup_path.stdout | basename }}"
+        - gitlab-secrets.json
+
+    - name: Only the current user can read them
+      delegate_to: localhost
+      ansible.builtin.file:
+        path: "{{ gitlab_backup_dest }}/{{ item }}"
+        mode: "0600"
+      loop:
+        - "{{ backup_path.stdout | basename }}"
+        - gitlab-secrets.json
+
+    - name: Remove the copies from the host's /tmp
+      ansible.builtin.file:
+        path: /tmp/gitlab-backup-export
+        state: absent
+
+    - name: How to restore it
+      ansible.builtin.debug:
+        msg:
+          - "Backup: {{ gitlab_backup_dest }}/{{ backup_path.stdout | basename }}"
+          - "Secrets: {{ gitlab_backup_dest }}/gitlab-secrets.json"
+          - >-
+            Restore on the new host: ansible-playbook -i inventory.ec2.ini deploy-gitlab.yml
+            -e gitlab_restore_backup={{ gitlab_backup_dest }}/{{ backup_path.stdout | basename }}
+            -e gitlab_restore_secrets={{ gitlab_backup_dest }}/gitlab-secrets.json

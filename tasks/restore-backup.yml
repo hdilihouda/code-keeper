@@ -1,0 +1,113 @@
+---
+# Restores a GitLab backup made by backup-gitlab.yml into this host's GitLab:
+# repositories, users, merge requests, pipelines and job logs, CI/CD variables.
+# Runs once per backup file (a marker file is left on the host).
+#
+#   gitlab_restore_backup   <timestamp>_<date>_<version>_gitlab_backup.tar on the Ansible machine
+#   gitlab_restore_secrets  gitlab-secrets.json of the same GitLab (decrypts the CI/CD variables,
+#                           runner tokens and two-factor secrets)
+
+- name: Restore | check the backup and secrets files exist on the Ansible machine
+  delegate_to: localhost
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ gitlab_restore_backup }}"
+    - "{{ gitlab_restore_secrets }}"
+  register: restore_inputs
+
+- name: Restore | stop when a file is missing
+  ansible.builtin.assert:
+    that: restore_inputs.results | map(attribute='stat.exists') | min
+    fail_msg: "gitlab_restore_backup and gitlab_restore_secrets must both point to existing files"
+    quiet: true
+
+- name: Restore | read the backup's name and GitLab version
+  ansible.builtin.set_fact:
+    restore_file: "{{ gitlab_restore_backup | basename }}"
+    restore_id: "{{ gitlab_restore_backup | basename | regex_replace('_gitlab_backup\\.tar$', '') }}"
+    restore_version: "{{ gitlab_restore_backup | basename | regex_search('_(\\d+\\.\\d+\\.\\d+)(-ee)?_gitlab_backup\\.tar$', '\\1') | first }}"
+
+- name: Restore | check whether this backup was already restored
+  ansible.builtin.stat:
+    path: "{{ gitlab_dir }}/restored-{{ restore_id }}"
+  register: restore_marker
+
+- name: Restore | restore the backup
+  when: not restore_marker.stat.exists
+  block:
+    - name: Restore | read the running GitLab version
+      ansible.builtin.command: docker exec gitlab head -1 /opt/gitlab/version-manifest.txt
+      register: running_version
+      changed_when: false
+
+    - name: Restore | the backup must come from the same GitLab version
+      ansible.builtin.assert:
+        that: running_version.stdout.split() | last == restore_version
+        fail_msg: >-
+          The backup is from GitLab {{ restore_version }} but this host runs
+          {{ running_version.stdout.split() | last }}: set gitlab_image to
+          gitlab/gitlab-ce:{{ restore_version }}-ce.0 and run the playbook again.
+        quiet: true
+
+    - name: Restore | copy the backup and the secrets to the host
+      ansible.builtin.copy:
+        src: "{{ item.src }}"
+        dest: "/tmp/{{ item.dest }}"
+        mode: "0600"
+      loop:
+        - { src: "{{ gitlab_restore_backup }}", dest: "{{ restore_file }}" }
+        - { src: "{{ gitlab_restore_secrets }}", dest: gitlab-secrets.json }
+      loop_control:
+        label: "{{ item.dest }}"
+
+    - name: Restore | put the secrets in place (they must match the backup)
+      ansible.builtin.shell: |
+        set -e
+        docker cp /tmp/gitlab-secrets.json gitlab:/etc/gitlab/gitlab-secrets.json
+        docker exec gitlab sh -c 'chown root:root /etc/gitlab/gitlab-secrets.json && chmod 0600 /etc/gitlab/gitlab-secrets.json'
+        docker exec gitlab gitlab-ctl reconfigure >/dev/null
+      changed_when: true
+
+    - name: Restore | put the backup in GitLab's backup directory
+      ansible.builtin.shell: |
+        set -e
+        docker cp "/tmp/{{ restore_file }}" "gitlab:/var/opt/gitlab/backups/{{ restore_file }}"
+        docker exec gitlab chown git:git "/var/opt/gitlab/backups/{{ restore_file }}"
+      changed_when: true
+
+    - name: Restore | stop the services that write to the database
+      ansible.builtin.command: "docker exec gitlab gitlab-ctl stop {{ item }}"
+      loop: [puma, sidekiq]
+      changed_when: true
+
+    - name: Restore | restore (database, repositories, uploads, CI data)
+      ansible.builtin.command: >-
+        docker exec -e GITLAB_ASSUME_YES=1 gitlab
+        gitlab-backup restore BACKUP={{ restore_id }} force=yes
+      changed_when: true
+
+    - name: Restore | restart GitLab
+      ansible.builtin.command: docker restart gitlab
+      changed_when: true
+
+    - name: Restore | wait until GitLab answers again
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ gitlab_http_port }}/users/sign_in"
+        status_code: [200, 302]
+      register: restored_up
+      until: restored_up.status is defined and restored_up.status in [200, 302]
+      retries: "{{ (gitlab_ready_timeout / 10) | int }}"
+      delay: 10
+
+    - name: Restore | remove the copies from /tmp and leave the marker
+      ansible.builtin.shell: |
+        rm -f "/tmp/{{ restore_file }}" /tmp/gitlab-secrets.json
+        touch "{{ gitlab_dir }}/restored-{{ restore_id }}"
+      changed_when: true
+
+    - name: Restore | done
+      ansible.builtin.debug:
+        msg:
+          - "Restored {{ restore_file }}: users sign in with the passwords of the old GitLab."
+          - "The runners are registered again below (new host, new URL)."
