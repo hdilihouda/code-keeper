@@ -1,537 +1,592 @@
 # Code-Keeper
 
-A complete CI/CD pipeline for the `crud-master` microservices (movie inventory + order billing), on top of the
-[`cloud-design`](CLOUD-DESIGN.md) AWS infrastructure. A code change is built, tested, scanned, containerized and
-deployed to **staging**, then to **production** after a manual approval, with no downtime.
+A complete CI/CD platform for the `crud-master` microservices (a movie
+catalogue and a billing service behind an API gateway), deployed to two AWS
+environments, **staging** and **production**, with security, automation and
+reliability at every step.
+
+- **GitLab** runs on AWS EC2, deployed with **Ansible** (`ansible-gitlab/`).
+- The **infrastructure** (VPC, ECS Fargate, RDS, RabbitMQ, monitoring) is
+  **Terraform**, applied by its own pipeline (`infrastructure/`).
+- Each **application** has its own repository and CI/CD pipeline: build, test,
+  scan, containerize, deploy to staging, manual approval, zero-downtime deploy
+  to production (`inventory-app/`, `billing-app/`, `api-gateway-app/`).
+
+This repository gathers the five GitLab repositories in one place for reading
+and review. The pipelines run in GitLab:
+**http://16.192.0.143:8929/code-keeper**
 
 ## Contents
 
 1. [Architecture](#1-architecture)
-2. [Repositories](#2-repositories)
+2. [Repositories and pipelines](#2-repositories-and-pipelines)
 3. [Tools and why we chose them](#3-tools-and-why-we-chose-them)
-4. [Pipeline design](#4-pipeline-design)
-5. [Prerequisites](#5-prerequisites)
-6. [Setup](#6-setup)
-7. [Usage](#7-usage)
-8. [Security](#8-security)
+4. [Prerequisites](#4-prerequisites)
+5. [Setup: `up.sh`](#5-setup-upsh)
+6. [Usage](#6-usage)
+7. [Security](#7-security)
+8. [Cost and teardown: `down.sh`](#8-cost-and-teardown-downsh)
 9. [Troubleshooting](#9-troubleshooting)
 10. [Status and known limits](#10-status-and-known-limits)
-11. [Moving GitLab from a laptop to AWS EC2](#11-moving-gitlab-from-a-laptop-to-aws-ec2)
-
----
+- [Appendix A: Audit demo](#appendix-a-audit-demo)
+- [Appendix B: Role play questions and answers](#appendix-b-role-play-questions-and-answers)
+- [Appendix C: Task list](#appendix-c-task-list)
 
 ## 1. Architecture
 
 ```mermaid
 flowchart LR
-    dev(["Developer"]) -->|merge request| gl
+  dev["Developer<br/>(Aymen, Houda)"] -->|git push / merge request| gl
 
-    subgraph GitLab["Self-hosted GitLab (deployed with Ansible)"]
-        gl["Projects + protected main"] --> runner["GitLab Runner<br/>Docker executor"]
+  subgraph ec2["AWS EC2 (deployed with Ansible)"]
+    gl["GitLab CE 19.6.1<br/>group code-keeper, protected main"]
+    rb["docker-build-runner<br/>tags docker, build (DinD)"]
+    rd["docker-deploy-runner<br/>tag deploy, protected branches only"]
+    gl --> rb
+    gl --> rd
+  end
+
+  rb -->|build, test, scan,<br/>push image| ecr[("Amazon ECR")]
+  rd -->|terraform apply,<br/>ECS rolling update| aws
+
+  subgraph aws["AWS, two identical environments"]
+    subgraph stg["staging (VPC 10.10.0.0/16)"]
+      s_alb["ALB"] --> s_gw["api-gateway"] --> s_inv["inventory"]
+      s_gw --> s_mq["RabbitMQ"] --> s_bill["billing"]
+      s_inv --> s_db[("RDS PostgreSQL")]
+      s_bill --> s_db
     end
-
-    runner -->|push image| ecr[("Amazon ECR")]
-    runner -->|"register task definition<br/>+ rolling update"| stg
-    runner -->|"after manual approval"| prod
-
-    subgraph AWS["AWS"]
-        subgraph stg["Staging: ECS cluster"]
-            s1["api-gateway"] --> s2["inventory"]
-            s1 --> s3["RabbitMQ"] --> s4["billing"]
-        end
-        subgraph prod["Production: ECS cluster"]
-            p1["api-gateway"] --> p2["inventory"]
-            p1 --> p3["RabbitMQ"] --> p4["billing"]
-        end
-        ecr -.->|image pull| stg
-        ecr -.->|image pull| prod
+    subgraph prd["production (VPC 10.20.0.0/16)"]
+      p_alb["ALB"] --> p_gw["api-gateway"] --> p_inv["inventory"]
+      p_gw --> p_mq["RabbitMQ"] --> p_bill["billing"]
+      p_inv --> p_db[("RDS PostgreSQL")]
+      p_bill --> p_db
     end
+  end
+  ecr -.->|image pull| stg
+  ecr -.->|image pull| prd
 ```
 
-Runtime view (one environment): clients sign in with Cognito and call the **api-gateway** over HTTPS (ALB). The gateway
-validates the JWT, forwards `/api/movies` to **inventory** (PostgreSQL on RDS) and publishes `/api/billing` orders to
-**RabbitMQ**, from which **billing** consumes them and writes to its own PostgreSQL. See [CLOUD-DESIGN.md](CLOUD-DESIGN.md).
+- Users call the **API gateway** through an Application Load Balancer with a
+  Cognito JWT. The gateway proxies `/api/movies` to **inventory-app** and
+  publishes `/api/billing` orders to **RabbitMQ**, consumed by **billing-app**.
+- Every service runs on **ECS Fargate** in private subnets, with auto-scaling,
+  health checks and CloudWatch alarms. The full per-environment diagram is in
+  `infrastructure/README.md`.
 
-## 2. Repositories
+## 2. Repositories and pipelines
 
-The subject asks for one repository per application, and an independent one for the infrastructure.
-
-| Repository | Content | Pipeline |
+| Repository (GitLab) | Content | Pipeline |
 |---|---|---|
-| `inventory-app` | Flask API, `Dockerfile`, unit + integration tests, `ci/` | CI (build, test, scan, containerize) + CD (staging, approval, production) + Renovate |
-| `billing-app` | RabbitMQ consumer, same layout | same |
-| `api-gateway-app` | gateway (JWT, proxy, publisher), same layout | same |
-| `infrastructure` | Terraform (`terraform/`) | Init, Validate, Plan, Apply staging, Approval, Apply production (see [status](#10-status-and-known-limits)) |
-| `code-keeper` (this repo) | documentation, Ansible playbook, helper scripts, Terraform source | none |
+| [`ansible-gitlab`](http://16.192.0.143:8929/code-keeper/ansible-gitlab) | `deploy-gitlab.yml` (Docker, GitLab CE, users, group and projects, protected branches, environments, CI/CD variables, the two runners), backup/restore, the EC2 host in `terraform/`, `scripts/up.sh` and `scripts/down.sh` | validate: syntax check, task list, `terraform validate` |
+| [`infrastructure`](http://16.192.0.143:8929/code-keeper/infrastructure) | six Terraform modules (networking, databases, ecr, messaging, monitoring, platform), `environments/staging` and `environments/production`, `bootstrap/` and `cicd-iam/` (least-privilege IAM), the RabbitMQ image | Init → Validate → Plan → Apply staging → Approval → Apply production, plus a manual Destroy |
+| [`inventory-app`](http://16.192.0.143:8929/code-keeper/inventory-app) | Flask REST API + PostgreSQL, `Dockerfile`, unit and integration tests | CI + CD (below) |
+| [`billing-app`](http://16.192.0.143:8929/code-keeper/billing-app) | RabbitMQ consumer + PostgreSQL, same layout | CI + CD |
+| [`api-gateway-app`](http://16.192.0.143:8929/code-keeper/api-gateway-app) | gateway (JWT, proxy, publisher), same layout, OpenAPI, Postman, k6 load test | CI + CD |
 
-```
-code-keeper/
-├── ansible/                 deploy GitLab with Ansible
-├── scripts/
-│   ├── gitlab-hardening.sh  branch protection, merge rules, masked/protected variables (GitLab API)
-│   ├── deploy.sh ...        first-time deployment of the whole AWS stack
-├── terraform/
-│   ├── aymen/               networking, databases, messaging, monitoring
-│   └── houda/               ecr, platform (ECS, ALB, Cognito), cicd-iam (least-privilege CI users)
-├── docs/AUDIT.md, docs/ROLE-PLAY.md
-└── <app>/                   each application as it is in its own repository
+### Application pipeline (each application repository)
+
+```mermaid
+flowchart LR
+  subgraph ci["CI: every push and merge request"]
+    b["build<br/>package"] --> t["test<br/>unit + integration<br/>(PostgreSQL, RabbitMQ)"]
+    t --> s["scan<br/>Snyk deps + code"]
+    s --> c["containerize<br/>docker build, Trivy,<br/>push to ECR (main only)"]
+  end
+  subgraph cd["CD: protected main only, after CI succeeds"]
+    ds["deploy-staging<br/>automatic"] --> ap["approve-production<br/>manual ▶"]
+    ap --> dp["deploy-production<br/>rolling update"]
+  end
+  c --> ds
 ```
 
-Each application repository has the same layout:
+| Stage | Job | What it does |
+|---|---|---|
+| build | `build` | installs the dependencies, byte-compiles, packages `dist/*.tar.gz` |
+| test | `unit-tests`, `integration-tests` | pytest unit tests with coverage; integration tests against real PostgreSQL / RabbitMQ with `docker-compose.test.yml` (Docker-in-Docker) |
+| scan | `scan-dependencies`, `scan-code` | Snyk Open Source (blocks on HIGH) and Snyk Code (reported) |
+| containerize | `containerize` | builds the image, **Trivy** scan (blocks on fixable HIGH/CRITICAL), pushes `:<sha>` and `:latest` to ECR on `main` only |
+| deploy-staging | `deploy-staging` | rolling update of the ECS service in staging |
+| approval | `approve-production` | manual gate, maintainers only |
+| deploy-production | `deploy-production` | rolling update in production |
 
+**Zero downtime**: `ci/ecs_deploy.py` registers a new task definition with
+the new image and updates the service with `minimumHealthyPercent=100` and
+`maximumPercent=200`. New tasks must pass their health checks before the old
+ones stop; the ECS circuit breaker rolls back automatically, and the job
+fails if it did.
+
+### Infrastructure pipeline
+
+```mermaid
+flowchart LR
+  i["init"] --> v["validate<br/>fmt + validate"] --> p["plan<br/>artifact"] --> as["apply-staging"]
+  as --> a["approval<br/>manual"] --> apr["apply-production"]
+  d["destroy<br/>manual"]
 ```
-src/ (code + requirements)   Dockerfile   .gitlab-ci.yml   renovate.json
-tests/unit/                  tests/integration/ (+ Dockerfile)   docker-compose.test.yml
-ci/ecs_deploy.py             zero-downtime ECS deploy script (+ requirements.txt)
-```
+
+One remote state per environment and module in S3 (`staging/*`,
+`production/*`), with locking. No credentials in the Terraform files.
 
 ## 3. Tools and why we chose them
 
-| Need | Tool | Why |
+| Tool | Used for | Why |
 |---|---|---|
-| Source control + CI/CD | **GitLab CE** (self-hosted) | the subject asks for GitLab CI; protected branches/variables, environments, merge requests |
-| Provision GitLab | **Ansible** | idempotent, declarative, no agent (`ansible/deploy-gitlab.yml`) |
-| Run jobs | **GitLab Runner**, Docker executor | isolated, reproducible job environments; privileged only for Docker-in-Docker |
-| Infrastructure | **Terraform** | the whole AWS stack as code, one state per environment (S3 backend) |
-| Runtime | **Amazon ECS Fargate** | no servers to patch; rolling updates, health checks and circuit breaker built in |
-| Image registry | **Amazon ECR** | private registry next to ECS, IAM-controlled, scanning |
-| Tests | **pytest**, **Docker Compose** | unit tests with no services; integration tests with a real PostgreSQL and RabbitMQ |
-| Code + dependency scan | **Snyk** | vulnerable dependencies and SAST in one tool, no server to run |
-| Image scan | **Trivy** (+ ECR/Inspector) | scans OS packages and libraries before the image reaches the registry |
-| Dependency updates | **Renovate** | works on self-hosted GitLab (Dependabot does not) |
-| Secrets | GitLab CI/CD variables (masked + protected) | never in the code; protected = only on protected branches |
+| GitLab CE (self-hosted) | repositories, merge requests, CI/CD, environments | required by the project; one place for code, review and pipelines |
+| Ansible | deploying GitLab and its runners | repeatable and idempotent; the same playbook works on a laptop or on EC2 |
+| Terraform | the EC2 host and both AWS environments | declarative, plan before apply, remote state |
+| Docker / Docker Compose | GitLab, the runners, the application images, the integration tests | same image from laptop to production |
+| GitLab Runner (Docker executor) | running the jobs | tags route each job to the right runner; the deploy runner is protected |
+| AWS ECS Fargate, ECR, RDS, ALB | running the services | managed, auto-scaled, no servers to patch |
+| pytest, docker-compose | unit and integration tests | integration tests use real PostgreSQL and RabbitMQ |
+| Snyk | dependency and code scanning | free tier, clear reports, blocks on HIGH |
+| Trivy | image scanning | scans OS packages and libraries inside the image before it is pushed |
+| Renovate | dependency updates | opens one merge request per update; updates go through CI and review |
 
-## 4. Pipeline design
+## 4. Prerequisites
 
-### 4.1 Application pipeline (every application repository)
+- An AWS account (`eu-north-1`) and two identities:
+  - an **administrator** key, only for Terraform on a laptop (`up.sh`, `down.sh`);
+  - the **pipeline user** `gitlab-ci-terraform`, least privilege
+    (`infrastructure/bootstrap/`), whose key is a masked + protected GitLab
+    variable.
+- On the laptop: Terraform >= 1.11, Python 3, ansible-core in
+  `~/ansible-venv` (`pip install -r ansible-gitlab/requirements.txt`), and an
+  SSH key: `ssh-keygen -t ed25519 -N "" -f ~/.ssh/gitlab-ec2`.
+- A Snyk account (token) and an email address for the CloudWatch alarms.
+- The account's EC2 **Allowed AMIs** setting must allow the Ubuntu images
+  (see [Troubleshooting](#9-troubleshooting)).
 
-```mermaid
-flowchart LR
-    push(["push / merge request"]) --> build
-    subgraph CI
-        build["build<br/>install, compile, package"] --> test
-        test["test<br/>unit-tests · integration-tests"] --> scan
-        scan["scan<br/>Snyk dependencies · Snyk code"] --> cont
-        cont["containerize<br/>docker build · Trivy scan"]
-    end
-    cont -->|"protected default branch only"| ecr["push to ECR<br/>:sha and :latest"]
-    subgraph CD["CD (protected default branch)"]
-        ecr --> ds["deploy-staging"] --> ap{{"approve-production<br/>manual"}} --> dp["deploy-production"]
-    end
-```
+## 5. Setup: `up.sh`
 
-* **Triggers**: every push and every merge request (`workflow:rules`; a branch with an open merge request only runs
-  the merge-request pipeline, so nothing runs twice).
-* **CI** runs everywhere. **Pushing the image and deploying** only happen on the protected default branch
-  (`$CI_COMMIT_REF_PROTECTED == "true"`).
-* **CD starts by itself** when CI is green (later stages of the same pipeline). Only the production step waits for a human.
-* **`resource_group`** per environment: two pipelines never deploy to the same environment at once.
-
-### 4.2 How a deployment works (zero downtime)
-
-```mermaid
-sequenceDiagram
-    participant J as deploy job (ci/ecs_deploy.py)
-    participant E as ECS service
-    participant LB as Load balancer / health checks
-    J->>E: describe service, read current task definition
-    J->>E: register new revision (only the image changes)
-    J->>E: update service (min healthy 100 %, max 200 %)
-    E->>E: start NEW tasks next to the old ones
-    E->>LB: new tasks must pass container + ALB health checks
-    LB-->>E: healthy
-    E->>E: stop OLD tasks (connections drained)
-    J->>E: poll rolloutState
-    alt COMPLETED
-        J-->>J: job succeeds
-    else FAILED (circuit breaker)
-        E->>E: roll back to the previous revision
-        J-->>J: job fails
-    end
-```
-
-The image is identified by the commit (`:<short-sha>`), so every deployment is traceable and a rollback is a
-re-deployment of an older tag.
-
-### 4.3 Infrastructure pipeline
-
-```mermaid
-flowchart LR
-    init --> validate --> plan --> as["apply-staging"] --> ap{{"approval<br/>manual"}} --> ap2["apply-production"]
-```
-
-Init (providers + S3 backend), Validate (`fmt -check`, `validate`), Plan (plan kept as an artifact), Apply to staging,
-manual approval, Apply to production, and a manual `destroy`. The two environments use the same Terraform with a
-different `project_name` and their own state file.
-
-## 5. Prerequisites
-
-| Tool | Version | Used for |
-|---|---|---|
-| Docker (or Podman with `docker` alias) + Compose v2 | 24+ | GitLab, runner, integration tests |
-| Ansible | 2.15+ | deploy GitLab |
-| Terraform | >= 1.11 | AWS infrastructure |
-| AWS CLI v2 + an AWS account | | access keys for the first deployment |
-| Python | 3.12 | run the unit tests locally |
-| A Snyk account (free) | | `SNYK_TOKEN` |
-
-A machine for GitLab with about 4 GB of RAM free and ports 8929 (HTTP), 2224 (SSH) open.
-
-## 6. Setup
-
-### 6.1 Deploy GitLab with Ansible
+Everything is built by one script, from `ansible-gitlab/`:
 
 ```bash
-ansible-playbook -i ansible/inventory.ini ansible/deploy-gitlab.yml
-docker logs -f gitlab          # wait until it says "gitlab Reconfigured!" (a few minutes)
-docker exec gitlab grep 'Password:' /etc/gitlab/initial_root_password      # first root password
+cd ansible-gitlab
+export AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=...   # administrator, from your terminal, never a file
+export TF_VAR_alert_email=... SNYK_TOKEN=...
+scripts/up.sh            # EC2 host + GitLab + runners (restores the latest backup from ~/gitlab-backups)
+scripts/up.sh --infra    # ... + staging and production
 ```
 
-Open `http://<host>:8929`, sign in as `root`, change the password, disable public sign-up
-(Admin > Settings > General > Sign-up restrictions) and create the users (Aymen, Houda, reviewer).
-Then create the projects `inventory-app`, `billing-app`, `api-gateway-app`, `infrastructure`.
+What it does:
 
-### 6.2 Register a runner
+1. **Terraform** (`ansible-gitlab/terraform/`): key pair, security group
+   (ports 22, 8929, 2224 only from the team's IPs), EC2 instance
+   (Ubuntu 24.04, 8 GB, 60 GB encrypted disk, IMDSv2), Elastic IP, and the
+   Ansible inventory `inventory.ec2.ini`.
+2. **Ansible** (`deploy-gitlab.yml`): Docker, GitLab CE 19.6.1, the users
+   (aymen, houda, reviewer), public sign-up disabled, the `code-keeper` group
+   and its five projects, protected `main`, the `staging` and `production`
+   environments, the group CI/CD variables, the two runners. A backup made by
+   `backup-gitlab.yml` is restored on a new host, so projects, merge
+   requests, pipelines, variables and passwords come back.
+3. With `--infra`: both environments with the infrastructure Terraform.
 
-Create a runner in *Admin > CI/CD > Runners > New instance runner* (tags `docker`), then:
+It is safe to run again: it only creates what is missing.
+
+## 6. Usage
 
 ```bash
-docker run -d --name gitlab-runner --restart always \
-  -v /var/run/docker.sock:/var/run/docker.sock -v gitlab-runner-config:/etc/gitlab-runner \
-  gitlab/gitlab-runner:latest
-docker exec gitlab-runner gitlab-runner register --non-interactive \
-  --url http://<host>:8929 --token <runner-token> \
-  --executor docker --docker-image docker:27 --docker-privileged
+git switch -c my-change
+# ... edit the code and the tests ...
+git push -u origin my-change     # the CI runs on the branch
 ```
 
-`--docker-privileged` is required for the `docker:27-dind` service used to build images and run the integration tests.
+1. Open a merge request to `main`: the CI runs again; it must be green and
+   reviewed before merging (`main` is protected).
+2. After the merge, the pipeline on `main` builds the image, scans it, pushes
+   it to ECR and **deploys to staging** automatically.
+3. Check staging (Postman collection or `api-gateway-app/load-test`), then a
+   maintainer clicks **▶ approve-production**.
+4. **deploy-production** rolls the new version out with zero downtime.
 
-### 6.3 Create the AWS identities for the pipelines (least privilege)
+Infrastructure changes follow the same path in `infrastructure`: plan as an
+artifact, apply to staging, approval, apply to production.
 
-```bash
-cd terraform/houda/cicd-iam && terraform init && terraform apply
-aws iam create-access-key --user-name cloud-design-ci-ecr-push
-aws iam create-access-key --user-name cloud-design-ci-deploy-staging
-aws iam create-access-key --user-name cloud-design-ci-deploy-production
-```
+## 7. Security
 
-Details and the exact permissions: [terraform/houda/cicd-iam/README.md](terraform/houda/cicd-iam/README.md).
-
-### 6.4 Deploy the staging and production infrastructure
-
-Follow [CLOUD-DESIGN.md section 5](CLOUD-DESIGN.md#5-commands) once per environment, with a different `project_name`
-(`cloud-design-staging`, `cloud-design-production`) so that clusters, roles and state files do not collide.
-
-### 6.5 Push the repositories
-
-```bash
-cd inventory-app
-git remote add gitlab http://<host>:8929/root/inventory-app.git
-git push -u gitlab main            # the same for billing-app and api-gateway-app
-```
-
-### 6.6 Apply the security settings and variables
-
-```bash
-export GITLAB_URL=http://<host>:8929
-export GITLAB_TOKEN=<personal access token with api scope>     # never commit it
-export ECR_REGISTRY=<account>.dkr.ecr.<region>.amazonaws.com
-export SNYK_TOKEN=...  RENOVATE_TOKEN=...
-export PUSH_KEY_ID=...  PUSH_KEY_SECRET=...
-export STAGING_KEY_ID=...  STAGING_KEY_SECRET=...  STAGING_CLUSTER=cloud-design-staging-cluster
-export PRODUCTION_KEY_ID=...  PRODUCTION_KEY_SECRET=...  PRODUCTION_CLUSTER=cloud-design-production-cluster
-DRY_RUN=1 scripts/gitlab-hardening.sh      # preview
-scripts/gitlab-hardening.sh                # apply
-```
-
-This protects `main`, sets the merge-request rules and creates every CI/CD variable as masked and/or protected.
-The variables are also listed in each application's README.
-
-### 6.7 Schedule Renovate
-
-In each application project: *Build > Pipeline schedules > New schedule*, for example every night, with the variable
-`RENOVATE=true`.
-
-## 7. Usage
-
-**Ship a change**
-
-```bash
-git switch -c fix-title-search
-# ... edit the code and tests ...
-git push -u gitlab fix-title-search        # CI runs on the branch
-```
-
-1. Open a merge request. CI (build, test, scan, image build + Trivy) runs; nothing is pushed or deployed.
-2. A reviewer reads the change, resolves the discussions and merges (only Maintainers can; the pipeline must be green).
-3. The pipeline on `main` pushes the image to ECR and **deploys to staging** by itself.
-4. Check staging (`/health`, the Postman collection in `api-gateway-app/postman/`).
-5. In the pipeline, a Maintainer plays **approve-production**; the **deploy-production** job rolls the change out.
-
-**Run the tests locally**
-
-```bash
-cd inventory-app
-python -m venv .venv && . .venv/bin/activate && pip install -r tests/requirements.txt
-pytest tests/unit
-docker compose -f docker-compose.test.yml up --build --abort-on-container-exit --exit-code-from integration-tests
-docker compose -f docker-compose.test.yml down -v
-```
-
-**Roll back**: re-run the `deploy-production` job of an older green pipeline (it deploys that commit's image), or
-let ECS do it: a failing rollout is rolled back automatically.
-
-## 8. Security
-
-| Guideline | Implementation |
+| Control | How |
 |---|---|
-| Restrict triggers to protected branches | `main` is protected (no direct push, Maintainers merge, no force-push). Push to ECR and all deploy jobs require `$CI_COMMIT_REF_PROTECTED == "true"` |
-| Separate credentials from code | no secret in any repository (`.env`, `*.tfvars` are ignored; `.env.example` has placeholders). AWS keys, Snyk and Renovate tokens are masked CI/CD variables; AWS keys are also *protected*. Application secrets live in AWS Secrets Manager and reach containers as ECS `secrets` |
-| Least privilege | three dedicated IAM users: ECR push only, and one deploy user per environment that can only update that environment's ECS services (and pass its task roles to ECS). Containers run as a non-root user; ECS task roles can read only their own secrets |
-| Update dependencies and tools | Renovate merge requests (Python packages, Docker base images, CI tool images); Snyk blocks high-severity dependencies; Trivy blocks fixable HIGH/CRITICAL image vulnerabilities; ECR/Inspector re-scans pushed images continuously |
-| Review before production | merge request review + a manual `approve-production` gate |
+| Protected `main` | no direct push; merges only through a merge request with a green pipeline |
+| Deploys only from protected branches | deploy and approval jobs run only on the protected default branch; the deploy runner only takes protected jobs |
+| No credentials in code | AWS keys, `SNYK_TOKEN`, `ECR_REGISTRY` are GitLab CI/CD variables (masked, and protected for the AWS keys); `.env` files are ignored |
+| Least privilege | `infrastructure/bootstrap/`: the pipeline user can only manage the project's resources and cannot change its own permissions; `infrastructure/cicd-iam/`: stricter per-job users (ECR push only, ECS update of one environment only) |
+| Image scanning | Trivy blocks fixable HIGH/CRITICAL vulnerabilities before the push; ECR keeps scanning |
+| Dependency updates | Renovate opens merge requests for libraries, base images and CI tools |
+| GitLab exposure | plain HTTP, so the security group only allows the team's IPs, never `0.0.0.0/0` |
+| Containers | non-root users, multi-stage images, health checks |
 
-GitLab CE does not include *required approvals* or *protected environments* (Premium). Here the review is enforced
-by letting only Maintainers merge into the protected `main`, and the approval job is a manual job on the protected
-branch, which only users allowed to push or merge to `main` can play.
+## 8. Cost and teardown: `down.sh`
+
+The setup costs money while it runs (EC2 about $0.10/hour, plus the two
+environments: NAT gateways, ALBs, RDS, Fargate). Tear it down when not in use:
+
+```bash
+cd ansible-gitlab
+scripts/down.sh                 # backup GitLab, destroy production, staging, then the GitLab host
+scripts/down.sh --keep-gitlab   # only the environments
+scripts/down.sh --keep-infra    # only GitLab (backup + host)
+```
+
+It asks you to type `destroy` first and backs GitLab up to `~/gitlab-backups`,
+which `up.sh` restores. Kept: the S3 state bucket, the IAM users, the backups.
+Lost: the databases' data and the ECR images (the pipelines rebuild them).
 
 ## 9. Troubleshooting
 
-| Symptom | Cause / fix |
-|---|---|
-| `containerize` fails: `Cannot connect to the Docker daemon` | the runner is not privileged: register it with `--docker-privileged` |
-| `scan-dependencies` fails: `SNYK_TOKEN is not set` | create the variable (masked, not protected) |
-| `containerize` fails at Trivy | the image has a fixable HIGH/CRITICAL vulnerability: update the base image or the dependency (Renovate usually already opened a merge request) |
-| Deploy job: `AccessDenied` on `RegisterTaskDefinition`/`PassRole` | the IAM user is for the wrong environment, or the cluster/role names differ from `terraform/houda/cicd-iam/variables.tf` |
-| Deploy job: `rolloutState FAILED` | the new tasks failed their health check and ECS rolled back: read the task logs in CloudWatch (`/ecs/<project>`) |
-| Deploy jobs do not appear in the pipeline | not the protected default branch, or the pipeline was created by a merge request / schedule |
-| After `terraform apply`, the service runs an older image | Terraform owns the task definition: it moves the service back to the `:latest` image. Re-run the deploy job, or pass `-var image_tag=<sha>` |
+| Symptom | Cause | Fix |
+|---|---|---|
+| Terraform `InvalidClientTokenId` | quotes or spaces pasted with the AWS key | paste the key without quotes; check the ID is 20 characters, the secret 40 |
+| `Your query returned no results` for the Ubuntu AMI | the account's EC2 **Allowed AMIs** only allows Amazon images, or the image owner differs in this account | EC2 > Settings > Allowed AMIs: allow `amazon` and Canonical; in this account the Ubuntu 24.04 image is owned by `099720109477` |
+| `instance type is not eligible for Free Tier` | AWS free plan | `-var 'instance_type=m7i-flex.large'` (same 8 GB) or upgrade the account |
+| SSH or Ansible times out only sometimes | the network leaves through several public IPs | allow the whole block (for example a `/30`) in `allowed_cidrs` |
+| Runner registration fails | the runner calls GitLab's public URL and the security group blocks the server itself | allow the Elastic IP itself in the security group |
+| Restore refused: version mismatch | the backup only restores into the same GitLab version | keep `gitlab_image` pinned to the backup's version |
+| Integration tests: `Worker failed to boot` | two gunicorn workers create the tables at the same time | tables created under a PostgreSQL advisory lock (inventory-app) |
+| Pipeline stops at `scan-dependencies` | `SNYK_TOKEN` missing | add it as a masked CI/CD variable |
+| A job stays *pending* | no online runner with the job's tags | GitLab > Admin > Runners: both runners online, tags match |
 
 ## 10. Status and known limits
 
-Be explicit about what is done and what is not.
-
-| Area | Status |
+| Part | Status |
 |---|---|
-| Three application repositories with Dockerfile, unit and integration tests | done (inventory 51+10 tests, billing 24+5, gateway 65+10) |
-| CI + CD pipelines of the applications | written and syntax-checked; **not yet run end to end** on a runner against AWS |
-| Trivy, Snyk, Renovate, protected-branch rules | in the pipeline files / script; need the variables and the schedule from section 6 |
-| `gitlab-hardening.sh` | tested in dry-run only |
-| Least-privilege IAM (`cicd-iam`) | `terraform validate` OK; not applied |
-| GitLab deployed with Ansible | basic playbook (GitLab CE container on one host). Still to add: runner installation, user/project/settings configuration, a reachable `external_url` instead of `localhost` |
-| `infrastructure` repository and its pipeline, separate staging/production Terraform | not done yet (Tasks 3 and 4 in [Tasks.md](Tasks.md)) |
-| Terraform drift | the CD changes the task definition outside Terraform (see Troubleshooting) |
+| GitLab on EC2 with Ansible, users, group, protected branches, variables, runners | done; data moved from the laptop with a backup and restore |
+| Staging and production with Terraform, infrastructure pipeline | done (see Appendix C for the details) |
+| Three application repositories, unit and integration tests | done |
+| CI pipeline (build, test, scan, containerize) | done; first full runs on the new GitLab to confirm |
+| CD pipeline (staging, approval, production) | written; the full flow code change → staging → approval → production is to be shown live |
+| Security (protected main, protected deploys, masked variables, least privilege, Renovate, Trivy) | done |
 
-## 11. Moving GitLab from a laptop to AWS EC2
+Known limits: GitLab is served over plain HTTP (mitigated by the IP
+allow-list); `cicd-iam/` users are ready but the pipelines currently use the
+single pipeline user from `bootstrap/`; Snyk and Renovate need their tokens as
+CI/CD variables.
 
-How we moved our GitLab from Aymen's laptop (`http://10.1.15.3:8929`) to an
-AWS EC2 server (`http://16.192.0.143:8929`), keeping every project, merge
-request, pipeline, CI/CD variable and user password. Follow it in order; each
-step says what it does and why.
+## Appendix A: Audit demo
 
-```
-BEFORE                                     AFTER
-Aymen's laptop  10.1.15.3:8929     ──►     AWS EC2  16.192.0.143:8929
- - down when the laptop is off              - runs all the time
- - only reachable on the school network     - fixed public IP (Elastic IP)
- - runners on the laptop                    - firewall: the team's IPs only
-                                            - 2 runners on the server
-```
+About 25 minutes. Run through section 0 the day before and again one hour before the audit.
 
-### 11.1 Overview
+### 0. Before the audit (checklist)
 
-| Part | Tool | Result |
-|------|------|--------|
-| Back up the old GitLab | `backup-gitlab.yml` (on the laptop) | `<id>_<date>_19.6.1_gitlab_backup.tar` + `gitlab-secrets.json` |
-| Create the server | Terraform (`terraform/` (in the `ansible-gitlab` repository)) | key pair, security group, EC2 instance, Elastic IP, `inventory.ec2.ini` |
-| Install GitLab and restore | Ansible (`deploy-gitlab.yml`) | GitLab 19.6.1, the backup restored, users, group variables, 2 runners |
-| Switch the repositories | `git remote set-url` | every clone points to the new URL |
+- [ ] GitLab is up: `docker ps | grep gitlab` (if it is stopped: `docker start gitlab`, wait 2-3 minutes) and `http://<host>:8929` answers
+- [ ] The runner is online: *Admin > CI/CD > Runners* shows a green dot
+- [ ] Both team members and a reviewer can sign in; public sign-up is disabled
+- [ ] The 4 projects exist (`inventory-app`, `billing-app`, `api-gateway-app`, `infrastructure`) and `main` is protected in each
+- [ ] The CI/CD variables exist (masked/protected as in section 7); `SNYK_TOKEN` works
+- [ ] Staging **and** production are deployed and `curl -k https://<alb>/health` answers for both
+- [ ] The last pipeline of every application is **green** (run one the day before; fix Snyk/Trivy findings now, not live)
+- [ ] AWS: no leftover resources you do not need (cost), console open on ECS and ECR
+- [ ] A small, visible change is ready (for example the `message` of the `/health` response, or a log line)
+- [ ] Terminal ready with the repository checked out; browser tabs: GitLab, AWS ECS, the staging and production URLs
 
-The backup and the new GitLab **must be the same version** (19.6.1, pinned in
-`deploy-gitlab.yml`). A backup cannot be restored into a newer or older GitLab.
+### 1. GitLab deployed with Ansible (5 min)
 
-### 11.2 Prerequisites
+1. Show `ansible-gitlab/deploy-gitlab.yml` and explain it: persistent directories, `docker-compose.yml` for GitLab CE, start.
+2. Run it live (it is idempotent, so on a running GitLab it reports no change):
+   ```bash
+   ansible-playbook -i inventory.ec2.ini deploy-gitlab.yml   # in ansible-gitlab/
+   ```
+3. In GitLab show: users (Aymen, Houda, reviewer), sign-up disabled, the projects, the runner.
+4. **Say**: what is automated by Ansible and what is still manual (see section 10) - be upfront.
 
-On the machine that runs Terraform and Ansible:
+### 2. The repositories and the pipelines (5 min)
 
-| Tool | Check | Install |
-|------|-------|---------|
-| Terraform >= 1.11 | `terraform version` | binary from releases.hashicorp.com, checksum verified, in `~/.local/bin` |
-| Python 3 + Ansible | `~/ansible-venv/bin/ansible-playbook --version` | `python3 -m venv ~/ansible-venv && ~/ansible-venv/bin/pip install -r requirements.txt` |
-| SSH key for the server | `ls ~/.ssh/gitlab-ec2*` | `ssh-keygen -t ed25519 -N "" -f ~/.ssh/gitlab-ec2` |
+1. One repository per application: show the layout (`src/`, `Dockerfile`, `tests/`, `.gitlab-ci.yml`, `ci/`).
+2. Open `.gitlab-ci.yml` of one application and walk through the stages with the diagram in section 2:
+   build, test (unit + integration), scan (Snyk), containerize (build + Trivy), deploy-staging, approval, deploy-production.
+3. Show the settings that secure it: protected `main`, merge request rules, *CI/CD > Variables* (masked / protected).
+4. Show the infrastructure repository and its pipeline (init, validate, plan, apply staging, approval, apply production).
 
-Credentials (never in a file that is committed, never in a chat):
+### 3. Live change: code -> staging -> approval -> production (10 min)
 
-| What | Used by | Notes |
-|------|---------|-------|
-| AWS **administrator** key | Terraform | the pipeline user cannot create EC2 instances |
-| AWS **pipeline user** key (`gitlab-ci-terraform`) | Ansible, stored as a GitLab group variable | least privilege; never the administrator key |
-| Snyk token, alert email | Ansible, stored as group variables | the alert email receives the CloudWatch alarms |
+1. Create a branch, make the small change, push it:
+   ```bash
+   git switch -c demo-change && echo '# demo' >> README.md && git commit -am "demo change" && git push -u gitlab demo-change
+   ```
+2. Open the merge request. Show that CI runs (build, test, scan, containerize) and that **there is no deploy job** (not the protected branch).
+3. Show a failing case if you prepared one (a failing test or a vulnerable dependency blocks the merge).
+4. As the reviewer: resolve discussions, merge. Say why a Developer cannot merge or push to `main`.
+5. Show the pipeline on `main`: image pushed to ECR (`:sha` + `:latest`), **deploy-staging** starts by itself.
+6. While it deploys, show in ECS: a second task starting next to the old one, then the old one stopping
+   (rolling update: no downtime). In a second terminal: `while true; do curl -sk https://<staging>/health; sleep 1; done` shows no failed request.
+7. Check the change on staging. Play **approve-production** (explain who can), watch **deploy-production**, check production.
 
-Load them in the terminal with prompts, so they are not shown or saved in the
-shell history, and remove any quotes pasted with them:
+### 4. Security and automation (3 min)
 
-```bash
-read -r  "AWS_ACCESS_KEY_ID?Access key ID: "
-read -rs "AWS_SECRET_ACCESS_KEY?Secret access key: "; echo
-AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID//[\"\' ]/}
-AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY//[\"\' ]/}
-export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_DEFAULT_REGION=eu-north-1
-echo "ID ${AWS_ACCESS_KEY_ID[1,4]} len ${#AWS_ACCESS_KEY_ID} / secret len ${#AWS_SECRET_ACCESS_KEY}"   # AKIA, 20, 40
-```
+- Trivy result in the `containerize` log; Snyk result in the `scan-*` jobs; ECR scan findings in the console.
+- IAM: show the three CI users and their policies (`infrastructure/cicd-iam`): ECR push only, ECS update of one environment only.
+- Renovate: show the schedule and a merge request it opened.
+- Show that no secret is in any repository (`git grep -i secret`, `.env.example`).
 
-### 11.3 Back up the old GitLab
+### 5. If something goes wrong
 
-On the old host (Aymen's laptop), run `backup-gitlab.yml`. It produces two files:
+| Problem | Do this |
+|---|---|
+| GitLab unreachable | `docker start gitlab`; wait; meanwhile show the files and the last green pipelines |
+| Runner offline | `docker restart gitlab-runner`; check the token with `docker exec gitlab-runner gitlab-runner verify` |
+| A job fails live | read the log aloud, explain the cause (the Troubleshooting table, section 9); re-run if it is a flake |
+| Deployment rolled back | good story: show the circuit breaker did its job, and read the task logs |
+| AWS slow | show a previous successful deployment in the pipeline history and ECS *Deployments* tab |
 
-| File | Contains |
-|------|----------|
-| `<id>_<date>_19.6.1_gitlab_backup.tar` | database, repositories, uploads, CI data |
-| `gitlab-secrets.json` | keys that decrypt the CI/CD variables, runner tokens and two-factor secrets |
+## Appendix B: Role play questions and answers
 
-Both are secret. Send them **privately** (a direct message), never through git
-or a shared channel. On the receiving laptop: `chmod 600 gitlab-secrets.json`.
+You are the DevOps engineer presenting the solution. Answer in your own words; these are the points to cover.
 
-### 11.4 Create the server with Terraform
+### Pipeline design
 
-What `terraform/` creates:
+**Why one pipeline with CI and CD stages and not two pipelines?**
+One pipeline per commit keeps the whole story in one place: the exact commit that was tested is the one that is
+containerized and deployed, and "CD after CI succeeds" is just stage order. Production is protected by a manual gate.
 
-| Resource | Value |
-|----------|-------|
-| `aws_key_pair` | the public key `~/.ssh/gitlab-ec2.pub` |
-| `aws_security_group` | ports 22 (SSH), 8929 (web), 2224 (git over SSH) **only from `allowed_cidrs`**; all outbound |
-| `aws_instance` | Ubuntu 24.04, `m7i-flex.large` (2 vCPU, 8 GB) + 4 GB swap, 60 GB encrypted gp3, IMDSv2 only |
-| `aws_eip` | fixed public IP: the GitLab URL never changes |
-| `local_file` | `inventory.ec2.ini` for Ansible |
+**What is the difference between continuous delivery and continuous deployment? Which one is this?**
+Delivery: every change is releasable, a human decides when. Deployment: every change goes live automatically.
+Staging is continuous deployment, production is continuous delivery (manual approval).
 
-With the **administrator** key loaded (section 11.2):
+**Why is the image tagged with the commit SHA?**
+It is immutable and traceable: you know what runs where, and a rollback is deploying an older tag. `:latest` is also
+pushed, only because Terraform's task definition points at it.
 
-```bash
-cd terraform
-terraform init -backend-config=backend.hcl
-terraform plan  -var 'allowed_cidrs=["154.144.252.168/30","16.192.0.143/32"]' -var 'instance_type=m7i-flex.large'
-terraform apply -var 'allowed_cidrs=["154.144.252.168/30","16.192.0.143/32"]' -var 'instance_type=m7i-flex.large'
-unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
-cd ..
-```
+**What triggers the pipeline? How do you avoid duplicate runs?**
+Every push and merge request. `workflow:rules` runs the merge-request pipeline and skips the branch pipeline when a
+merge request is open.
 
-- Read the plan before `apply`: the first time it is `5 to add, 0 to change, 0 to destroy`.
-- `154.144.252.168/30`: the school network, which goes out through several
-  public IPs (.168, .169, .170).
-- `16.192.0.143/32`: the server's own Elastic IP. The runners reach GitLab
-  through its public URL, so the server must be allowed to call itself.
-- Always pass the same `-var` values, or Terraform tries to change them back.
+**Why do the CI jobs run on every branch but the deploy jobs do not?**
+Feedback on every change is cheap and safe. Pushing images and deploying are privileged: they require the protected
+default branch, and the credentials are protected variables, so other branches cannot even read them.
 
-Check SSH after about one minute (first boot):
+**How do you prevent two deployments at the same time?**
+`resource_group` per environment serializes the jobs.
 
-```bash
-ssh -i ~/.ssh/gitlab-ec2 ubuntu@16.192.0.143 true
-```
+### Zero downtime and reliability
 
-### 11.5 Install GitLab and restore the backup with Ansible
+**How do you get zero downtime?**
+ECS rolling update with `minimumHealthyPercent=100` and `maximumPercent=200`: new tasks start next to the old ones;
+the old ones stop only when the new ones pass the container and load-balancer health checks; the ALB drains connections.
 
-In a terminal with the **pipeline user** key, the Snyk token and the alert
-email loaded (section 11.2; **not** the administrator key, because whatever is in
-the terminal is stored in GitLab):
+**What if the new version is broken?**
+The new tasks never become healthy; the deployment circuit breaker marks it FAILED and rolls back to the previous task
+definition; the old tasks were never stopped, so users see nothing. The deploy job fails and shows why.
 
-```bash
-read -rs "SNYK_TOKEN?Snyk token: "; echo
-read -r  "TF_VAR_alert_email?Alert email: "
-export SNYK_TOKEN TF_VAR_alert_email ECR_REGISTRY=008041477168.dkr.ecr.eu-north-1.amazonaws.com
+**What about the billing service, which has no load balancer?**
+It is a queue consumer. Rolling update still applies (new consumer starts before the old stops); messages that were not
+acknowledged go back to the queue, and RabbitMQ stores messages durably, so no order is lost.
 
-~/ansible-venv/bin/ansible-playbook -i inventory.ec2.ini deploy-gitlab.yml \
-  -e gitlab_restore_backup=$HOME/Downloads/<id>_<date>_19.6.1_gitlab_backup.tar \
-  -e gitlab_restore_secrets=$HOME/Downloads/gitlab-secrets.json
-```
+**Blue/green or canary instead?**
+Possible with CodeDeploy. Rolling is simpler and enough here: stateless services, health checks, instant automatic
+rollback. Blue/green would add faster switch-back and traffic shifting at the price of more infrastructure.
 
-What the playbook does, in order:
+**How do you roll back manually?**
+Re-run the `deploy-production` job of an older green pipeline: it deploys that commit's image.
 
-1. Installs Docker and Docker Compose.
-2. Starts GitLab CE **19.6.1** (Docker Compose) and waits until it answers.
-3. **Restore** (`tasks/restore-backup.yml`): checks both files exist and that
-   the backup version matches the running GitLab, copies them to the server,
-   puts `gitlab-secrets.json` in place, stops the services that write to the
-   database, runs `gitlab-backup restore`, restarts GitLab, deletes the copies
-   and leaves a marker so the same backup is never restored twice.
-4. Creates the missing users, the `code-keeper` group and its projects (the
-   restored ones are left untouched), protects `main`, creates the
-   `staging` and `production` environments.
-5. Sets the group CI/CD variables from the terminal's environment
-   (AWS keys: masked + protected).
-6. Registers the two runners for the new URL:
-   `docker-build-runner` (tags `docker,build`, privileged for Docker-in-Docker)
-   and `docker-deploy-runner` (tag `deploy`, protected branches only).
+### Testing and scanning
 
-The first run takes 15 to 20 minutes (GitLab's first boot and the restore) and
-ends with `GitLab is up at http://16.192.0.143:8929`. Users sign in with their
-**old** passwords.
+**What is the difference between your unit and integration tests?**
+Unit tests run without any service (mocked database/RabbitMQ/AWS) and take under a second. Integration tests start the
+real image with a real PostgreSQL and RabbitMQ (Docker Compose) and test through HTTP and the queue.
 
-Then run the playbook a second time **without** the restore options. The
-recap must show `changed=0` (idempotent).
+**What do the scans cover, and why several?**
+Snyk: vulnerable dependencies (SCA) and our own code (SAST). Trivy: the finished image (OS packages + libraries), before
+it is pushed. ECR/Inspector: continuous re-scan of what is stored. Each looks at a different layer; a vulnerability can
+appear after the push, which only the continuous scan catches.
 
-### 11.6 Point the local repositories to the new GitLab
+**Does a vulnerability always fail the pipeline?**
+Dependencies: high severity and above. Image: fixable HIGH/CRITICAL (`--ignore-unfixed`, because you cannot fix what has
+no patch). Snyk Code only reports, because it needs organisation-level enablement.
 
-In each clone (`inventory-app`, `billing-app`, `api-gateway-app`, `infrastructure`, `ansible-gitlab`):
+**Why scan before pushing?**
+So a vulnerable image never reaches the registry where something could deploy it.
 
-```bash
-git remote -v                       # find the remote that points to 10.1.15.3
-git remote set-url origin http://16.192.0.143:8929/code-keeper/<repository>.git
-git fetch origin
-git status                          # push any commit made after the backup
-```
+### Security
 
-Git asks for the GitLab username and password on the first fetch or push.
+**How are the secrets handled?**
+Not in the code. CI credentials are masked (hidden in logs) and protected (only on protected branches) GitLab variables.
+Application secrets (DB passwords, RabbitMQ) live in AWS Secrets Manager and are injected into containers by ECS; each
+service's execution role can read only its own secrets.
 
-### 11.7 Check the result
+**Explain least privilege here.**
+Three IAM users: one can only push to our ECR repositories; one per environment can only describe/update the ECS services
+of its own cluster, register task definitions and pass that environment's task roles to ECS. Staging credentials cannot
+touch production. Compromising the CI credentials does not give access to the databases, the network or IAM.
 
-```bash
-ansible-playbook -i inventory.ec2.ini --list-tasks deploy-gitlab.yml
+**Why is `RegisterTaskDefinition` allowed on `*`?**
+ECS does not support resource-level permissions for it. `iam:PassRole` is what limits what a new revision can do, and it
+is restricted to our task roles and to `ecs-tasks.amazonaws.com`.
 
-ssh -i ~/.ssh/gitlab-ec2 ubuntu@16.192.0.143
-  systemctl status docker --no-pager
-  docker compose -f ~/gitlab-docker/docker-compose.yml ps
-  docker exec gitlab-runner gitlab-runner verify      # both runners "is valid"
-```
+**How do you protect the main branch? Is that enough for "reviewed"?**
+No direct push, no force-push, only Maintainers merge, the pipeline must be green, discussions resolved. On GitLab CE
+there are no required approvals (Premium), so the reviewer is the Maintainer who merges; with Premium I would require
+approvals and CODEOWNERS.
 
-Do **not** run `gitlab-runner list`: it prints the runner tokens.
+**What stops a developer from adding a deploy step in their branch?**
+The `.gitlab-ci.yml` is code, so it goes through review. Even if someone changes it, the AWS keys are protected variables:
+a pipeline on an unprotected branch does not receive them.
 
-In the browser:
+**How do you keep dependencies and tools updated?**
+Renovate on a schedule opens grouped merge requests (Python packages, base images, CI tool images). They run through the
+normal CI and review. Security updates are raised immediately.
 
-- `http://16.192.0.143:8929` loads and the old passwords work.
-- Group `code-keeper`: the 5 projects with all their branches, merge requests and pipelines.
-- Group `code-keeper` > Build > Runners: both runners online.
-- Group `code-keeper` > Settings > CI/CD > Variables: the variables are there.
+**What would you do if a key leaked?**
+Deactivate the key in IAM, create a new one, update the variable, check CloudTrail for what it did; least privilege limits
+the damage. Rotate regularly.
 
-### 11.8 Problems we hit and how we fixed them
+### Ansible, Terraform, GitLab
 
-| Symptom | Cause | Fix |
-|---------|-------|-----|
-| `InvalidClientTokenId` | the example text, then quotes pasted with the real keys | the `read` prompts and the quote removal in section 11.2 |
-| `Your query returned no results` for `data.aws_ami.ubuntu` | 1. the account's EC2 **Allowed AMIs** setting only allowed Amazon images<br>2. in this account the Ubuntu 24.04 image is owned by `099720109477`, not `099720108477` | 1. EC2 > Settings > Allowed AMIs: criteria `{"ImageCriteria":[{"ImageProviders":["amazon","099720108477"]}]}`<br>2. `owners = ["099720109477"]` in `terraform/main.tf` |
-| `The specified instance type is not eligible for Free Tier` | the account is on the AWS free plan, which refuses `t3.large` | `-var 'instance_type=m7i-flex.large'`: same 8 GB of memory, free-plan eligible |
-| SSH or Ansible `Connection timed out`, but only sometimes | the school network uses 3 public IPs and the firewall allowed only one | `allowed_cidrs` = `154.144.252.168/30` |
-| `Register the runner with the Docker executor` fails (output hidden) | the runner calls GitLab's public URL; that traffic comes back through the firewall, which did not allow the server itself | add the Elastic IP `16.192.0.143/32` to `allowed_cidrs` |
-| Second run: `Operation not permitted: .../gitlab-docker/config` | the task forced `mode: "0755"` on a folder GitLab had taken over (root, 0775) | remove `mode` from "Create GitLab persistent directories" |
-| Backup 19.6.1 but the server runs 19.6.2 | the first run used `gitlab/gitlab-ce:latest` | pin `19.6.1-ce.0`; wipe the new, still empty server (`docker compose down`, remove `config data logs runner`) and run again with the restore |
-| `http://16.192.0.143:8929` "refused to connect" | GitLab not installed yet | normal before the playbook has run |
+**Why Ansible for GitLab?**
+Repeatable and idempotent: running the playbook again changes nothing if the state is right, and rebuilding GitLab is one
+command. It documents how the server is configured.
 
-Still to commit in this repository: the `owners` change in `terraform/main.tf`,
-the `mode` removal in `deploy-gitlab.yml`, and a security group rule for the
-Elastic IP itself, so `16.192.0.143/32` no longer has to be passed by hand.
+**What does the playbook do, and what is missing?**
+It creates the persistent directories, writes the Compose file and starts GitLab CE. Not yet automated: runner
+installation, users/projects/settings (we use the API script and the UI), TLS and a public hostname.
 
-### 11.9 Security rules
+**Why Terraform and how do you keep staging and production similar?**
+Same code, different variables (`project_name`) and one remote state per environment, so they cannot drift apart in design
+while staying independent. Terraform shows a plan before any change.
 
-- Never commit or print secrets: AWS keys, tokens, passwords, `gitlab-secrets.json`, the backup.
-- Never open the security group to `0.0.0.0/0`: GitLab is served over plain HTTP.
-- The pipeline user (`gitlab-ci-terraform`) never gets `AdministratorAccess`;
-  the administrator key is only used for Terraform, then `unset`.
-- Generated passwords: `~/gitlab-docker/user_passwords.txt` on the server
-  (root's in `~/gitlab-docker/config/initial_root_password`, deleted by GitLab
-  after 24 hours). After a restore, the old passwords apply.
+**Terraform and the CD both change the task definition. Is that a problem?**
+Yes, a known trade-off: Terraform owns the infrastructure, the pipeline owns the running version. A later `terraform apply`
+can move a service back to the image Terraform references. Mitigation: pass the image tag as a variable, or ignore
+`task_definition` changes in the service resource.
 
-### 11.10 Cost and clean-up
+**What is the runner's executor and why privileged?**
+Docker executor: each job runs in a fresh container. Privileged is needed for Docker-in-Docker (building images and running
+the Compose tests). The risk is accepted because the runner is ours and only trusted code runs on it; deploy jobs should
+use a protected, tagged runner.
 
-- About **$0.10/hour** while the instance runs (instance, disk, IP), taken
-  from the free-plan credits. Stop the instance when it is not needed.
-- To remove everything: `terraform destroy` in `terraform/` with the same
-  `-var` values. This deletes the server and its data: back it up first.
+### Choices and alternatives
+
+**Why ECS Fargate and not Kubernetes?**
+Fewer moving parts and nothing to patch for four services. Kubernetes (`cloud-kube`) brings flexibility we do not need yet.
+
+**SonarQube vs Snyk?**
+SonarQube is a server to run and maintain and focuses on code quality; Snyk is hosted, strong on dependencies, and quick to
+add. We chose Snyk for time and coverage; SonarQube could be added for quality gates.
+
+**What would you improve with more time?**
+Run the whole flow with real credentials and measure it; protected runner and tags; GitLab on HTTPS with a real hostname;
+the infrastructure pipeline with `tfsec` and Infracost; DAST/smoke tests after the staging deployment; notifications
+(Slack/email) on failure; pipeline metrics (duration, failure rate).
+
+**How do you measure the pipeline?**
+Job and pipeline duration in GitLab, failure rate per stage, deployment frequency and time from merge to production
+(DORA metrics). Speed-ups already in place: pip cache, `interruptible` jobs, parallel jobs inside a stage.
+
+## Appendix C: Task list
+
+### Aymen's tasks
+
+#### Task 1: Deploy GitLab with Ansible
+
+- [x] Write an Ansible playbook that installs GitLab and all its dependencies
+- [x] Configure user authentication: create the users (Aymen, Houda,
+      reviewer) and disable public sign-up
+- [x] Configure the project settings: group, the 5 projects, merge requests
+      and code reviews
+- [x] Configure the CI/CD settings: protected variables, protected branches,
+      environments
+- [ ] Deploy GitLab on the cloud (AWS EC2) with the playbook and make it
+      reachable by both team members
+- [ ] Be able to run the deployment live during the audit
+
+#### Task 2: GitLab Runners
+
+- [x] Add the Runner installation and registration to the Ansible playbook
+- [x] Use the Docker executor, with tags so that each job runs on the right
+      runner
+- [x] Use a protected runner for the deploy jobs, so that it only runs on
+      protected branches
+- [ ] Check that every pipeline runs on our own Runners
+
+#### Task 3: Two Terraform environments (staging and production)
+
+- [x] Move the `cloud-design` Terraform code into the independent
+      `infrastructure` repository
+- [x] Create the `staging` and `production` environments with the same
+      design, resources and services
+- [x] Store the Terraform state remotely, with one state per environment
+- [x] Take no credentials from the Terraform files: everything comes from
+      variables or secrets
+
+#### Task 4: Infrastructure pipeline
+
+- [x] `Init`: initialize the working directory, download the providers and
+      set up the backend
+- [x] `Validate`: run `terraform fmt -check` and `terraform validate`
+- [x] `Plan`: create the execution plan and keep it as an artifact so it can
+      be reviewed
+- [x] `Apply to Staging`: create, update or delete the staging resources
+- [x] `Approval`: add a manual approval step before production
+- [ ] `Apply to Production`: create, update or delete the production
+      resources
+- [x] Add a manual `destroy` job to delete an environment
+
+#### Task 5: Infrastructure security and bonus
+
+- [x] Only run the pipeline's apply jobs on protected branches
+- [ ] Give the pipeline's AWS account the least privilege it needs
+- [x] Store all credentials as masked and protected GitLab variables
+- [ ] Bonus: run `tfsec` in the pipeline
+- [ ] Bonus: run `Infracost` to estimate the cost of each change
+- [ ] Bonus: use `Terragrunt` to manage the environments
+
+---
+
+### Houda's tasks
+
+#### Task 6: Application repositories
+
+- [ ] Create the 3 repositories: `inventory-app`, `billing-app`,
+      `api-gateway-app`
+- [ ] Put the source code and the Dockerfile of each application in its own
+      repository
+- [ ] Write unit tests for each application
+- [ ] Write integration tests (with the database and RabbitMQ)
+
+#### Task 7: CI pipeline (in every repository)
+
+- [ ] Trigger it on every push and every merge request
+- [ ] `Build`: build and package the application
+- [ ] `Test`: run the unit and integration tests
+- [ ] `Scan`: scan the code and the dependencies (SonarQube or Snyk)
+- [ ] `Containerization`: build the Docker image and push it to the registry
+      (AWS ECR)
+
+#### Task 8: CD pipeline (in every repository)
+
+- [ ] Trigger it automatically after the CI succeeds
+- [ ] `Deploy to Staging`: deploy the new version to staging
+- [ ] `Approval`: add a manual approval before production
+- [ ] `Deploy to Production`: deploy with zero downtime (rolling update and
+      health checks)
+- [ ] Check the whole flow: a code change → rebuild → staging → approval →
+      production
+
+#### Task 9: Application security
+
+- [ ] Protect the `main` branch: merges only through a reviewed merge request
+- [ ] Only allow the deploy jobs to run on protected branches
+- [ ] Keep no credentials in the code: use masked and protected GitLab
+      variables
+- [ ] Give the deploy account the least privilege it needs (ECR and ECS only)
+- [ ] Keep dependencies and tools up to date automatically (Renovate or
+      Dependabot)
+- [ ] Scan the Docker images (Trivy)
+
+#### Task 10: Documentation and audit
+
+- [ ] Write the final `README.md`: prerequisites, configuration, setup, usage
+- [ ] Explain the pipeline design and the tools used, with diagrams
+- [ ] Prepare the audit demo: GitLab with Ansible, the pipelines, and a
+      deployment to staging and then production
+- [ ] Prepare the role play questions and answers
+
+---
+
+### Together
+
+- [ ] Check that everything works end to end before the audit
+- [ ] Both understand the whole project, not only our own tasks
+- [ ] Destroy unused resources to keep AWS costs down
+
+`FIGHTING AND BE HAPPY`
