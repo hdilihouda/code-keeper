@@ -246,22 +246,22 @@ Lost: the databases' data and the ECR images (the pipelines rebuild them).
 | Integration tests: `Worker failed to boot` | two gunicorn workers create the tables at the same time | tables created under a PostgreSQL advisory lock (inventory-app) |
 | Pipeline stops at `scan-dependencies` | `SNYK_TOKEN` missing | add it as a masked CI/CD variable |
 | A job stays *pending* | no online runner with the job's tags | GitLab > Admin > Runners: both runners online, tags match |
+| Terraform plan shows the services' task definition or task count changing | the application pipelines register new task definitions and auto-scaling changes the count, outside Terraform | expected: `modules/platform/services.tf` ignores `task_definition` and `desired_count`, so Terraform never rolls a deployment back |
 
 ## 10. Status and known limits
 
-| Part | Status |
-|---|---|
-| GitLab on EC2 with Ansible, users, group, protected branches, variables, runners | done; data moved from the laptop with a backup and restore |
-| Staging and production with Terraform, infrastructure pipeline | done (see Appendix C for the details) |
-| Three application repositories, unit and integration tests | done |
-| CI pipeline (build, test, scan, containerize) | done; first full runs on the new GitLab to confirm |
-| CD pipeline (staging, approval, production) | written; the full flow code change → staging → approval → production is to be shown live |
-| Security (protected main, protected deploys, masked variables, least privilege, Renovate, Trivy) | done |
+What is done, and the limits we know about.
 
-Known limits: GitLab is served over plain HTTP (mitigated by the IP
-allow-list); `cicd-iam/` users are ready but the pipelines currently use the
-single pipeline user from `bootstrap/`; Snyk and Renovate need their tokens as
-CI/CD variables.
+| Area | Status |
+|---|---|
+| GitLab deployed with Ansible | done: GitLab CE 19.6.1 on AWS EC2 (`http://16.192.0.143:8929`), with the users, public sign-up disabled, the `code-keeper` group and its 5 projects, protected `main`, the CI/CD variables and the two runners (build and protected deploy), all from `ansible-gitlab/deploy-gitlab.yml`; backup and restore with `backup-gitlab.yml` |
+| Three application repositories with Dockerfile, unit and integration tests | done (inventory 51+10 tests, billing 24+5, gateway 65+10) |
+| CI + CD pipelines of the applications | done and run end to end on our runners: the last `main` pipeline of each application is green on all 7 stages (build, test, scan, containerize, deploy-staging, approval, deploy-production) |
+| `infrastructure` repository and its pipeline | done: staging and production from the same modules, one remote state each; the last `main` pipeline is green from init to apply-production |
+| Trivy, Snyk, Renovate, protected-branch rules | done: Snyk (dependencies) and Trivy (image, fixable HIGH/CRITICAL) run in every pipeline and block it; Snyk Code (SAST) reports without blocking (`allow_failure`, shown as a warning) and its findings are fixed through merge requests; Renovate is in each repository; deploy and apply jobs run only on protected `main` with the protected deploy runner |
+| Least privilege | the pipelines use `gitlab-ci-terraform`, limited by the three policies in `infrastructure/bootstrap/` (only `cloud-design-*` resources, no IAM users or keys, no EC2). Next step, written but not applied: `cicd-iam`, with an ECR-push-only user and one ECS-deploy-only user per environment for the application pipelines |
+| `gitlab-hardening.sh` | tested in dry-run only; the same settings are applied by the Ansible playbook |
+| Terraform drift | the CD changes the task definition outside Terraform (see section 9) |
 
 ## Appendix A: Audit demo
 
@@ -282,10 +282,10 @@ About 25 minutes. Run through section 0 the day before and again one hour before
 
 ### 1. GitLab deployed with Ansible (5 min)
 
-1. Show `ansible-gitlab/deploy-gitlab.yml` and explain it: persistent directories, `docker-compose.yml` for GitLab CE, start.
-2. Run it live (it is idempotent, so on a running GitLab it reports no change):
+1. Show `ansible-gitlab/deploy-gitlab.yml` and explain it: Docker install, persistent directories, `docker-compose.yml` for GitLab CE, users, group and projects, protected branches, CI/CD variables, the two runners (`tasks/register-runner.yml`).
+2. Run it live (it is idempotent, so on a running GitLab it reports no change). Check first that `ansible-gitlab/inventory.ini` points to the EC2 host, not the local line:
    ```bash
-   ansible-playbook -i inventory.ec2.ini deploy-gitlab.yml   # in ansible-gitlab/
+   cd ansible-gitlab && ansible-playbook -i inventory.ini deploy-gitlab.yml
    ```
 3. In GitLab show: users (Aymen, Houda, reviewer), sign-up disabled, the projects, the runner.
 4. **Say**: what is automated by Ansible and what is still manual (see section 10) - be upfront.
@@ -315,7 +315,7 @@ About 25 minutes. Run through section 0 the day before and again one hour before
 ### 4. Security and automation (3 min)
 
 - Trivy result in the `containerize` log; Snyk result in the `scan-*` jobs; ECR scan findings in the console.
-- IAM: show the three CI users and their policies (`infrastructure/cicd-iam`): ECR push only, ECS update of one environment only.
+- IAM: the pipelines use the `gitlab-ci-terraform` user (key in the GitLab group variables). Show its three scoped policies in `infrastructure/bootstrap/policies/`: only `cloud-design-*` resources, no IAM users or keys, no EC2, and its own permissions are out of its reach. Then show `terraform/houda/cicd-iam`: the next step, written but not applied yet, with one ECR-push user and one deploy user per environment.
 - Renovate: show the schedule and a merge request it opened.
 - Show that no secret is in any repository (`git grep -i secret`, `.env.example`).
 
@@ -517,14 +517,14 @@ Job and pipeline duration in GitLab, failure rate per stage, deployment frequenc
       be reviewed
 - [x] `Apply to Staging`: create, update or delete the staging resources
 - [x] `Approval`: add a manual approval step before production
-- [ ] `Apply to Production`: create, update or delete the production
+- [x] `Apply to Production`: create, update or delete the production
       resources
 - [x] Add a manual `destroy` job to delete an environment
 
 #### Task 5: Infrastructure security and bonus
 
 - [x] Only run the pipeline's apply jobs on protected branches
-- [ ] Give the pipeline's AWS account the least privilege it needs
+- [x] Give the pipeline's AWS account the least privilege it needs
 - [x] Store all credentials as masked and protected GitLab variables
 - [ ] Bonus: run `tfsec` in the pipeline
 - [ ] Bonus: run `Infracost` to estimate the cost of each change
@@ -536,50 +536,50 @@ Job and pipeline duration in GitLab, failure rate per stage, deployment frequenc
 
 #### Task 6: Application repositories
 
-- [ ] Create the 3 repositories: `inventory-app`, `billing-app`,
+- [x] Create the 3 repositories: `inventory-app`, `billing-app`,
       `api-gateway-app`
-- [ ] Put the source code and the Dockerfile of each application in its own
+- [x] Put the source code and the Dockerfile of each application in its own
       repository
-- [ ] Write unit tests for each application
-- [ ] Write integration tests (with the database and RabbitMQ)
+- [x] Write unit tests for each application
+- [x] Write integration tests (with the database and RabbitMQ)
 
 #### Task 7: CI pipeline (in every repository)
 
-- [ ] Trigger it on every push and every merge request
-- [ ] `Build`: build and package the application
-- [ ] `Test`: run the unit and integration tests
-- [ ] `Scan`: scan the code and the dependencies (SonarQube or Snyk)
-- [ ] `Containerization`: build the Docker image and push it to the registry
+- [x] Trigger it on every push and every merge request
+- [x] `Build`: build and package the application
+- [x] `Test`: run the unit and integration tests
+- [x] `Scan`: scan the code and the dependencies (SonarQube or Snyk)
+- [x] `Containerization`: build the Docker image and push it to the registry
       (AWS ECR)
 
 #### Task 8: CD pipeline (in every repository)
 
-- [ ] Trigger it automatically after the CI succeeds
-- [ ] `Deploy to Staging`: deploy the new version to staging
-- [ ] `Approval`: add a manual approval before production
-- [ ] `Deploy to Production`: deploy with zero downtime (rolling update and
+- [x] Trigger it automatically after the CI succeeds
+- [x] `Deploy to Staging`: deploy the new version to staging
+- [x] `Approval`: add a manual approval before production
+- [x] `Deploy to Production`: deploy with zero downtime (rolling update and
       health checks)
 - [ ] Check the whole flow: a code change → rebuild → staging → approval →
       production
 
 #### Task 9: Application security
 
-- [ ] Protect the `main` branch: merges only through a reviewed merge request
-- [ ] Only allow the deploy jobs to run on protected branches
-- [ ] Keep no credentials in the code: use masked and protected GitLab
+- [x] Protect the `main` branch: merges only through a reviewed merge request
+- [x] Only allow the deploy jobs to run on protected branches
+- [x] Keep no credentials in the code: use masked and protected GitLab
       variables
 - [ ] Give the deploy account the least privilege it needs (ECR and ECS only)
-- [ ] Keep dependencies and tools up to date automatically (Renovate or
+- [x] Keep dependencies and tools up to date automatically (Renovate or
       Dependabot)
-- [ ] Scan the Docker images (Trivy)
+- [x] Scan the Docker images (Trivy)
 
 #### Task 10: Documentation and audit
 
-- [ ] Write the final `README.md`: prerequisites, configuration, setup, usage
-- [ ] Explain the pipeline design and the tools used, with diagrams
-- [ ] Prepare the audit demo: GitLab with Ansible, the pipelines, and a
+- [x] Write the final `README.md`: prerequisites, configuration, setup, usage
+- [x] Explain the pipeline design and the tools used, with diagrams
+- [x] Prepare the audit demo: GitLab with Ansible, the pipelines, and a
       deployment to staging and then production
-- [ ] Prepare the role play questions and answers
+- [x] Prepare the role play questions and answers
 
 ---
 
