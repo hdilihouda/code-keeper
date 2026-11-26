@@ -20,27 +20,32 @@ container, and the images are pushed right after.
 
 ## Usage
 
+The infrastructure pipeline applies this module with the others of the same
+environment, in dependency order (`scripts/ci.sh`). By hand, from the
+repository root:
+
 ```bash
-cp terraform.tfvars.example terraform.tfvars
-
-terraform init
-terraform apply -var-file=terraform.tfvars
-
-# then, from the repository root: build and push all four images
-scripts/push-images.sh
+scripts/tf.sh staging ecr plan
+scripts/tf.sh staging ecr apply
 ```
 
-`push-images.sh` logs in to the registry, builds each image from
-`Dockerfiles/<image>/Dockerfile` with the repository root as build context,
-and pushes it as `:latest` (or the tag given as first argument).
+Its variables are in `environments/<env>/common.tfvars` and
+`environments/<env>/ecr.tfvars`.
+
+The images are pushed by the pipelines: each application's `containerize`
+job pushes its image, and the infrastructure pipeline's `broker-image:<env>`
+jobs push `rabbit-queue`. By hand (for example on a fresh environment):
+
+```bash
+scripts/push-images.sh staging rabbit-queue
+```
 
 ## Outputs
 
 - `repository_urls`: map of image name to repository URL, read by
-  `terraform/houda/platform` to build the task definitions' image URIs
+  the platform module to build the task definitions' image URIs
 - `registry`: registry host used by `docker login`
-- `rabbit_queue_image`: the value to set as `container_image` in
-  `terraform/aymen/04-messaging`
+- `rabbit_queue_image`: read by the messaging module as its container image
 
 ## Viewing scan results
 

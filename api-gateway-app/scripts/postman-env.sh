@@ -8,16 +8,17 @@
 # The file holds the test user's password, so git ignores it. Run this
 # script again after every deploy: the address and the password change.
 #
-# Usage: scripts/postman-env.sh
+# Usage: scripts/postman-env.sh                        (staging)
+#        ENVIRONMENT=production scripts/postman-env.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 out=postman/cloud-design.postman_environment.json
 
-app_url=$(terraform -chdir=terraform/houda/platform output -raw app_url)
-region=$(terraform -chdir=terraform/houda/platform output -raw aws_region 2>/dev/null || echo "${AWS_REGION:-eu-north-1}")
-secret_name=$(terraform -chdir=terraform/houda/platform output -raw test_user_secret_name 2>/dev/null)
-secret_name=${secret_name:-cloud-design/cognito-test-user}
+# Staging by default; ENVIRONMENT=production for production.
+app_url=$(scripts/platform-output.sh app_url)
+region=${AWS_REGION:-eu-north-1}
+secret_name=$(scripts/platform-output.sh test_user_secret_name)
 
 aws secretsmanager get-secret-value --secret-id "$secret_name" --query SecretString --output text |
   python3 -c '

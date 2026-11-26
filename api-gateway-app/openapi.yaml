@@ -11,11 +11,12 @@ info:
 servers:
   - url: https://{host}
     description: >-
-      API Gateway behind the AWS load balancer. Get the address with
-      `terraform -chdir=terraform/houda/platform output -raw app_url`.
+      API Gateway behind the AWS load balancer of one environment. Get the
+      address with `scripts/platform-output.sh app_url` (staging) or
+      `ENVIRONMENT=production scripts/platform-output.sh app_url`.
     variables:
       host:
-        default: cloud-design-alb.eu-north-1.elb.amazonaws.com
+        default: cloud-design-stg-alb.eu-north-1.elb.amazonaws.com
 
 # Every /api/* route needs a Cognito access token (scripts/get-token.sh).
 security:

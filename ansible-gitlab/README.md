@@ -33,7 +33,7 @@ flowchart LR
 | `gitlab` | Writes `~/gitlab-docker/docker-compose.yml`, starts GitLab CE with persistent `config/`, `logs/`, `data/` volumes, waits until it answers |
 | `users` | Disables public sign-up, creates the users `aymen`, `houda` (admins) and `reviewer`; generated passwords go to `~/gitlab-docker/user_passwords.txt` on the host (mode 0600), never to git |
 | `projects` | Creates the private `code-keeper` group and its projects `ansible-gitlab`, `infrastructure`, `inventory-app`, `billing-app`, `api-gateway-app`; aymen and houda are Maintainers, reviewer is Developer; a merge request can only be merged when its pipeline passed and all discussions are resolved |
-| `cicd` | Protects `main` on every project (Maintainers push and merge, no force push), creates the `staging` and `production` environments, sets the group CI/CD variables (protected and masked) |
+| `cicd` | Protects `main` on every project (nobody pushes to it, Maintainers merge, no force push), creates the `staging` and `production` environments, sets the group CI/CD variables (protected and masked) |
 | `runners` | Starts the `gitlab-runner` container and registers two group runners with the Docker executor (below), up to 4 jobs at a time; a runner whose settings changed in the playbook is registered again |
 
 ### Runners
@@ -62,7 +62,14 @@ ones are hidden in job logs.
 | `SNYK_TOKEN` | no | yes | `$SNYK_TOKEN` | applications' Snyk scans (also on merge requests) |
 
 Values are read from the environment when the playbook runs; a variable that
-is not exported is skipped and keeps its current value in GitLab.
+is not exported is skipped and keeps its current value in GitLab. (On our
+GitLab, `SNYK_TOKEN` was set once by hand as an instance variable, *Admin →
+CI/CD → Variables*, masked: same effect, every project gets it.)
+
+The application projects also get their own AWS keys as **project**
+variables, which take precedence over the group's: least-privilege users
+that can only push to ECR or deploy to one environment
+(`infrastructure/cicd-iam`, set with `scripts/gitlab-hardening.sh`).
 
 ## Repository layout
 
@@ -162,6 +169,9 @@ generated passwords are in `~/gitlab-docker/user_passwords.txt` on the host
 
 It is a new GitLab: push the repositories to it (`git remote set-url origin
 http://<ip>:8929/code-keeper/<repository>.git`, then `git push --all`).
+Nobody may push to `main` by default, so for this first push run the
+playbook with `--tags cicd -e gitlab_protected_branch_push_level=40`, push,
+then run `--tags cicd` again without it.
 
 To remove it: `terraform destroy` in `terraform/`.
 
@@ -189,8 +199,10 @@ each job page shows which runner ran it.
 ## Security
 
 - Public sign-up is off; only the users above exist.
-- `main` is protected on every project; merges need a green pipeline and
-  resolved discussions.
+- `main` is protected on every project: nobody pushes to it directly
+  (`gitlab_protected_branch_push_level: 0`), every change arrives through a
+  merge request that needs a green pipeline and resolved discussions, and
+  only Maintainers merge.
 - Credentials are never in this repository: user passwords are generated on
   the host, CI/CD secrets come from the operator's environment and are stored
   in GitLab as protected, masked variables, runner tokens are hidden from the

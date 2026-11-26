@@ -21,8 +21,9 @@ or write, so the pipeline cannot change its own permissions.
 It cannot create IAM users, policies or access keys, attach any other managed
 policy, touch other S3 buckets, or launch EC2 instances.
 
-The same key is used by the application pipelines (push to ECR, update the
-ECS services), which these permissions also cover.
+The application pipelines only push images and update ECS services: they get
+their own, narrower users from `../cicd-iam` (project variables, which take
+precedence over this group key).
 
 ## Run it
 

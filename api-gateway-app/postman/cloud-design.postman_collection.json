@@ -18,7 +18,7 @@
     {
       "key": "base_url",
       "value": "",
-      "description": "https://<load balancer DNS name>, from: terraform -chdir=terraform/houda/platform output -raw app_url"
+      "description": "https://<load balancer DNS name>, from: scripts/platform-output.sh app_url (staging; ENVIRONMENT=production for production)"
     },
     {
       "key": "region",
@@ -27,17 +27,17 @@
     {
       "key": "cognito_client_id",
       "value": "",
-      "description": "client_id in the cloud-design/cognito-test-user secret"
+      "description": "client_id in the <project_name>/cognito-test-user secret (cloud-design-stg or cloud-design-prd)"
     },
     {
       "key": "username",
       "value": "loadtest@example.com",
-      "description": "username in the cloud-design/cognito-test-user secret"
+      "description": "username in the <project_name>/cognito-test-user secret (cloud-design-stg or cloud-design-prd)"
     },
     {
       "key": "password",
       "value": "",
-      "description": "password in the cloud-design/cognito-test-user secret. Put it in Current value only, so it is never exported"
+      "description": "password in the <project_name>/cognito-test-user secret (cloud-design-stg or cloud-design-prd). Put it in Current value only, so it is never exported"
     },
     {
       "key": "access_token",

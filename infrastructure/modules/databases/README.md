@@ -14,26 +14,25 @@ instances, both private and encrypted.
 
 ## Dependency on the networking module
 
-This module reads `../01-networking`'s state via `terraform_remote_state` to
-get the VPC's private subnet IDs and DB security group ID. That means:
-
-```bash
-cd ../01-networking && terraform apply -var-file=terraform.tfvars   # first
-cd ../02-databases  && terraform apply -var-file=terraform.tfvars   # then this
-```
-
-Applying this module before the networking module exists will fail — the
-remote state file won't have the outputs yet.
+This module reads the networking module's state of the same environment
+(`terraform_remote_state`) to get the VPC's private subnet IDs and the DB
+security group ID, so networking must be applied first. `scripts/ci.sh`
+applies the modules in that order; on a fresh environment it plans this one
+only once networking is applied.
 
 ## Usage
 
-```bash
-cp terraform.tfvars.example terraform.tfvars
+The infrastructure pipeline applies this module with the others of the same
+environment, in dependency order (`scripts/ci.sh`). By hand, from the
+repository root:
 
-terraform init
-terraform plan -var-file=terraform.tfvars
-terraform apply -var-file=terraform.tfvars
+```bash
+scripts/tf.sh staging databases plan
+scripts/tf.sh staging databases apply
 ```
+
+Its variables are in `environments/<env>/common.tfvars` and
+`environments/<env>/databases.tfvars`.
 
 ## Reading the generated credentials
 

@@ -14,9 +14,12 @@ tab), so the collection doubles as an end-to-end test suite.
 
 ## Before you start
 
-- The project must be running: `scripts/deploy.sh` (COMMANDS.md, step 5).
-  Postman talks to the real load balancer, so with nothing deployed every
-  request fails to connect.
+- The environment must be deployed (the `infrastructure` pipeline, then this
+  repository's pipeline). Postman talks to the real load balancer, so with
+  nothing deployed every request fails to connect.
+- The `infrastructure` repository is checked out next to this one, and your
+  AWS credentials can read its Terraform state: the scripts read the
+  addresses from it (`scripts/platform-output.sh`).
 - Sign in to Postman. The website <https://go.postman.co>, the desktop app
   or the VS Code extension all work, but only when signed in: without an
   account Postman runs as a "lightweight client" that cannot hold
@@ -28,18 +31,20 @@ tab), so the collection doubles as an end-to-end test suite.
 
 ```bash
 export AWS_PROFILE=newaccount AWS_REGION=eu-north-1   # if your key is under a named profile
-scripts/postman-env.sh
+scripts/postman-env.sh                          # staging
+ENVIRONMENT=production scripts/postman-env.sh   # or production
 ```
 
 **Why:** the collection does not contain the API address or the sign-in
-details, because they change at every deploy: AWS gives the load balancer a
-new name and Terraform generates a new password for the test user. The
-script reads the address from the Terraform output `app_url` and the client
-id, username and password from the Secrets Manager secret
-`cloud-design/cognito-test-user`, and writes them to
-`postman/cloud-design.postman_environment.json`. `scripts/deploy.sh` already
-runs it at the end, so after a deploy the file is up to date. The file holds
-the password, so git ignores it: it never reaches the repository.
+details, because they change when an environment is rebuilt: AWS gives the
+load balancer a new name and Terraform generates a new password for the test
+user. The script reads the address from the Terraform output `app_url` and
+the client id, username and password from the Secrets Manager secret
+`<project_name>/cognito-test-user` (`cloud-design-stg/...` or
+`cloud-design-prd/...`), and writes them to
+`postman/cloud-design.postman_environment.json`. Run it again after the
+environment is rebuilt. The file holds the password, so git ignores it: it
+never reaches the repository.
 
 ### 2. Import the collection
 
@@ -145,7 +150,7 @@ billing service is down is not lost, because it waits in the durable queue.
 | `Value '' at 'clientId'`, red `{{region}}` in the URL | No environment selected | Step 4 |
 | `401 Invalid or expired token` on every request | The token is older than 60 minutes, or the environment is from a previous deploy | Step 5, or steps 1 and 3 |
 | `Could not send request` / certificate error | The load balancer's certificate is self-signed | Settings → General → turn off **SSL certificate verification** |
-| Connection refused or timeout | The project is not deployed, or `base_url` is from a previous deploy | `scripts/deploy.sh`, then steps 1 and 3 |
+| Connection refused or timeout | The environment is not deployed, or `base_url` is from before it was rebuilt | Run the `infrastructure` pipeline, then steps 1 and 3 |
 | `404` on the get/update/delete movie requests | `movie_id` is empty: Create a movie did not run first | Run the Movies folder from the top |
 
 ## After testing

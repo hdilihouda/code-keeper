@@ -5,7 +5,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-cluster=$(terraform -chdir=terraform/houda/platform output -raw cluster_name)
+# Staging by default; ENVIRONMENT=production for production.
+cluster=${CLUSTER:-$(scripts/platform-output.sh cluster_name)}
 services=(api-gateway-service inventory-service billing-service)
 
 mkdir -p load-test/results

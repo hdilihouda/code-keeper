@@ -24,25 +24,27 @@ topology (single durable queue, default exchange, manual ack/nack).
   needs the networking module (VPC/subnets/security groups) to apply; it
   doesn't need the cluster to exist yet, since IAM roles and task
   definitions aren't tied to any specific cluster.
-- No image repository - the `rabbit-queue` image is pushed to the ECR
-  repository from `terraform/houda/ecr` and passed in with
-  `-var "container_image=..."` (step 4 of
-  [README.md, section 5.1](../../../README.md#51-deploy-everything-first-time)).
+- No image repository - the `rabbit-queue` image is in the environment's
+  ECR repository (ecr module), pushed by the infrastructure pipeline's
+  `broker-image:<env>` jobs. This module reads its URI from the ecr state
+  (`container_image` overrides it).
 
 ## Usage
 
-```bash
-cp terraform.tfvars.example terraform.tfvars
+The infrastructure pipeline applies this module with the others of the same
+environment, in dependency order (`scripts/ci.sh`). By hand, from the
+repository root:
 
-terraform init
-terraform plan -var-file=terraform.tfvars
-terraform apply -var-file=terraform.tfvars
+```bash
+scripts/tf.sh staging messaging plan
+scripts/tf.sh staging messaging apply
 ```
+
+Its variables are in `environments/<env>/common.tfvars` and
+`environments/<env>/messaging.tfvars`.
 
 ## Verifying message consumption
 
-The billing queue resilience test in
-[README.md, section 5.6](../../../README.md#56-test-the-billing-queue) proves it end
-to end on AWS: an order sent while billing-app is stopped waits in
+The billing queue resilience test proves it end to end on AWS: an order sent while billing-app is stopped waits in
 `billing_queue`, and billing-app consumes it and writes it to billing-db
 once it is back.

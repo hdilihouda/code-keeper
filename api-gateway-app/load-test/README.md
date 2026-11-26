@@ -1,6 +1,7 @@
 # Load test and auto-scaling check (Task 9)
 
-Checks that the auto-scaling policies in `terraform/houda/platform/autoscaling.tf`
+Checks that the auto-scaling policies in the infrastructure's
+`modules/platform/autoscaling.tf`
 add tasks under load and remove them afterwards, and gives the numbers used
 to tune their thresholds.
 
@@ -35,6 +36,11 @@ calls `DELETE /api/movies`, which would delete every movie.
 
 ## Running it
 
+The scripts target **staging** by default (`ENVIRONMENT=production` for
+production) and read the address and the cluster name from the
+`infrastructure` repository checked out next to this one
+(`scripts/platform-output.sh`; or set `BASE_URL` and `CLUSTER` yourself).
+
 Two terminals, from the repository root:
 
 ```bash
@@ -51,7 +57,7 @@ Keep `watch-scaling.sh` running for about 20 minutes after k6 finishes to
 see the scale-in. Both scripts save their output in `load-test/results/`.
 
 The ECS console (cluster → service → **Health and metrics**) and CloudWatch
-(**Alarms**: the `TargetTracking-service/cloud-design-cluster/...` alarms
+(**Alarms**: the `TargetTracking-service/cloud-design-stg-cluster/...` alarms
 that auto-scaling created) show the same thing as graphs.
 
 ## Results
@@ -84,7 +90,7 @@ during a run; on macOS, `caffeinate -is <command>`.
 | 42 min | back to 1 task (25 min after the load) | 1 | 1 | 1 |
 
 Graphs of requests, running tasks, CPU and response time for both runs are
-in [the monitoring module's README](../terraform/aymen/05-monitoring/README.md#screenshots).
+in the infrastructure's monitoring module README (`modules/monitoring/README.md`, Screenshots).
 
 Run 2 scaled out at the same points (3 tasks at 6 min, 4 at 7 min) and
 was back to 1 task 29 min after the load stopped.

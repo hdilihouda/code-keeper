@@ -53,29 +53,26 @@ Response time stays under 0.1 s during both tests.
 
 ## Dependencies
 
-Reads state from the databases module (RDS instance identifiers), the
+Reads the state of the databases module (RDS instance identifiers), the
 messaging module (the rabbit-queue CloudWatch log group) and the platform
-module (cluster, services, load balancer, app log group), so all three
-need to be applied first:
-
-```bash
-cd ../02-databases && terraform apply -var-file=terraform.tfvars
-cd ../04-messaging  && terraform apply -var-file=terraform.tfvars \
-  -var "container_image=$(terraform -chdir=../../houda/ecr output -raw rabbit_queue_image)"
-cd ../../houda/platform && terraform apply -var-file=terraform.tfvars
-cd ../../aymen/05-monitoring && terraform apply -var-file=terraform.tfvars
-```
+module (cluster, services, load balancer, app log group) of the same
+environment, so all three are applied first. `scripts/ci.sh` applies the
+modules in that order.
 
 ## Usage
 
-```bash
-cp terraform.tfvars.example terraform.tfvars
-# set alert_email to a real address you can check
+The infrastructure pipeline applies this module with the others of the same
+environment, in dependency order (`scripts/ci.sh`). By hand, from the
+repository root:
 
-terraform init
-terraform plan -var-file=terraform.tfvars
-terraform apply -var-file=terraform.tfvars
+```bash
+export TF_VAR_alert_email=you@example.com   # a masked variable in GitLab
+scripts/tf.sh staging monitoring plan
+scripts/tf.sh staging monitoring apply
 ```
+
+Its variables are in `environments/<env>/common.tfvars` and
+`environments/<env>/monitoring.tfvars`.
 
 After `apply`, AWS emails `alert_email` a subscription confirmation link -
 alarms stay silent for that address until it's clicked.
@@ -83,12 +80,11 @@ alarms stay silent for that address until it's clicked.
 To show the monitoring:
 
 ```bash
-terraform output -raw dashboard_url
-aws cloudwatch describe-alarms --alarm-name-prefix cloud-design- \
+scripts/tf.sh staging monitoring output -raw dashboard_url
+aws cloudwatch describe-alarms --alarm-name-prefix cloud-design-stg- \
   --query 'MetricAlarms[].[AlarmName,StateValue]' --output table
 ```
 
 Stopping billing-service for more than 3 minutes (as in the billing queue
-test, [README.md, section 5.6](../../../README.md#56-test-the-billing-queue)) sends the
-`cloud-design-billing-not-running` alarm email, and an OK email when it is
-back.
+test) sends the `<project_name>-billing-not-running` alarm email (for example
+`cloud-design-stg-billing-not-running`), and an OK email when it is back.
