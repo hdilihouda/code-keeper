@@ -15,4 +15,4 @@ aws iam create-access-key --user-name cloud-design-ci-deploy-production
 
 Put each key in GitLab as masked + protected variables (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`):
 the push key with environment scope `*`, the deploy keys with environment scope `staging` / `production`
-(`scripts/gitlab-hardening.sh` does it). Rotate keys regularly; never commit them.
+(`ansible-gitlab/scripts/gitlab-hardening.sh` does it). Rotate keys regularly; never commit them.
