@@ -1,0 +1,50 @@
+# Environment / secrets
+.env
+postman/cloud-design.postman_environment.json
+*.tfvars
+!*.tfvars.example
+
+# Terraform
+**/.terraform/*
+*.tfstate
+*.tfstate.*
+*.tfstate.backup
+crash.log
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.terraformrc
+terraform.rc
+
+# Load test output (load-test/run-load-test.sh, watch-scaling.sh)
+load-test/results/
+
+# OS
+.DS_Store
+
+# Editors
+.vscode/
+.idea/
+*.tfplan
+tfplan
+
+
+# Local GitLab runtime & secrets
+gitlab-docker/
+*.pem
+*.key
+*.crt
+*.p12
+
+# Ansible
+*.retry
+ansible.cfg.local
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
