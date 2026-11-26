@@ -309,17 +309,17 @@ branch, which only users allowed to push or merge to `main` can play.
 
 ## 10. Status and known limits
 
-Be explicit about what is done and what is not.
+What is done, and the limits we know about.
 
 | Area | Status |
 |---|---|
+| GitLab deployed with Ansible | done: GitLab CE 19.6.1 on AWS EC2 (`http://16.192.0.143:8929`), with the users, public sign-up disabled, the `code-keeper` group and its 5 projects, protected `main`, the CI/CD variables and the two runners (build and protected deploy), all from `ansible-gitlab/deploy-gitlab.yml`; backup and restore with `backup-gitlab.yml` |
 | Three application repositories with Dockerfile, unit and integration tests | done (inventory 51+10 tests, billing 24+5, gateway 65+10) |
-| CI + CD pipelines of the applications | written and syntax-checked; **not yet run end to end** on a runner against AWS |
-| Trivy, Snyk, Renovate, protected-branch rules | in the pipeline files / script; need the variables and the schedule from section 6 |
-| `gitlab-hardening.sh` | tested in dry-run only |
-| Least-privilege IAM (`cicd-iam`) | `terraform validate` OK; not applied |
-| GitLab deployed with Ansible | basic playbook (GitLab CE container on one host). Still to add: runner installation, user/project/settings configuration, a reachable `external_url` instead of `localhost` |
-| `infrastructure` repository and its pipeline, separate staging/production Terraform | not done yet (Tasks 3 and 4 in [Tasks.md](Tasks.md)) |
+| CI + CD pipelines of the applications | done and run end to end on our runners: the last `main` pipeline of each application is green on all 7 stages (build, test, scan, containerize, deploy-staging, approval, deploy-production) |
+| `infrastructure` repository and its pipeline | done: staging and production from the same modules, one remote state each; the last `main` pipeline is green from init to apply-production |
+| Trivy, Snyk, Renovate, protected-branch rules | done: Snyk (dependencies) and Trivy (image, fixable HIGH/CRITICAL) run in every pipeline and block it; Snyk Code (SAST) reports without blocking (`allow_failure`, shown as a warning) and its findings are fixed through merge requests; Renovate is in each repository; deploy and apply jobs run only on protected `main` with the protected deploy runner |
+| Least privilege | the pipelines use `gitlab-ci-terraform`, limited by the three policies in `infrastructure/bootstrap/` (only `cloud-design-*` resources, no IAM users or keys, no EC2). Next step, written but not applied: `cicd-iam`, with an ECR-push-only user and one ECS-deploy-only user per environment for the application pipelines |
+| `gitlab-hardening.sh` | tested in dry-run only; the same settings are applied by the Ansible playbook |
 | Terraform drift | the CD changes the task definition outside Terraform (see Troubleshooting) |
 
 ## 11. Moving GitLab from a laptop to AWS EC2
@@ -515,9 +515,9 @@ In the browser:
 | Backup 19.6.1 but the server runs 19.6.2 | the first run used `gitlab/gitlab-ce:latest` | pin `19.6.1-ce.0`; wipe the new, still empty server (`docker compose down`, remove `config data logs runner`) and run again with the restore |
 | `http://16.192.0.143:8929` "refused to connect" | GitLab not installed yet | normal before the playbook has run |
 
-Still to commit in this repository: the `owners` change in `terraform/main.tf`,
-the `mode` removal in `deploy-gitlab.yml`, and a security group rule for the
-Elastic IP itself, so `16.192.0.143/32` no longer has to be passed by hand.
+The `owners` fix and the security group rule for the Elastic IP itself are now
+in `ansible-gitlab/terraform/main.tf`, so `16.192.0.143/32` no longer has to be
+passed by hand. Still to commit: the `mode` removal in `deploy-gitlab.yml`.
 
 ### 11.9 Security rules
 
