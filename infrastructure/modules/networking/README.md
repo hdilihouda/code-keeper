@@ -15,20 +15,23 @@ resources (databases, containers, load balancer) will attach to.
   - `alb`: accepts 80/443 from the internet
   - `app`: accepts 3000 (api-gateway-app) from `alb` only. inventory-app and
     billing-app (8080) are reached through the `services-internal` group
-    created in `terraform/houda/platform`
+    created in the platform module
   - `db`: accepts 5432 (Postgres) from `app` only
   - `rabbitmq`: accepts 5672 (AMQP) from `app` only
 
 ## Usage
 
-```bash
-cp terraform.tfvars.example terraform.tfvars
-# edit terraform.tfvars if needed
+The infrastructure pipeline applies this module with the others of the same
+environment, in dependency order (`scripts/ci.sh`). By hand, from the
+repository root:
 
-terraform init
-terraform plan -var-file=terraform.tfvars
-terraform apply -var-file=terraform.tfvars
+```bash
+scripts/tf.sh staging networking plan
+scripts/tf.sh staging networking apply
 ```
+
+Its variables are in `environments/<env>/common.tfvars` and
+`environments/<env>/networking.tfvars`.
 
 ## Outputs
 

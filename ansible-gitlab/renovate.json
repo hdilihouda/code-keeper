@@ -4,9 +4,6 @@
     "config:recommended"
   ],
   "timezone": "Europe/Paris",
-  "schedule": [
-    "before 6am on monday"
-  ],
   "labels": [
     "dependencies"
   ],
@@ -16,6 +13,7 @@
     "terraform",
     "custom.regex"
   ],
+  "osvVulnerabilityAlerts": true,
   "vulnerabilityAlerts": {
     "labels": [
       "security"

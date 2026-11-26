@@ -5,13 +5,14 @@
 #
 # Usage: load-test/run-load-test.sh            (peak: 60 requests/second)
 #        PEAK_RPS=120 load-test/run-load-test.sh
+#        ENVIRONMENT=production load-test/run-load-test.sh   (default: staging)
 # Watch scaling at the same time from a second terminal:
 #        load-test/watch-scaling.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 export BASE_URL ACCESS_TOKEN PEAK_RPS="${PEAK_RPS:-60}"
-BASE_URL=$(terraform -chdir=terraform/houda/platform output -raw app_url)
+BASE_URL=${BASE_URL:-$(scripts/platform-output.sh app_url)}
 ACCESS_TOKEN=$(scripts/get-token.sh)
 
 mkdir -p load-test/results

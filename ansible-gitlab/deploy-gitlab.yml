@@ -49,6 +49,11 @@
     gitlab_group_members: { aymen: 40, houda: 40, reviewer: 30 }
     # CI/CD: branches that are protected, environments, and group variables.
     gitlab_protected_branches: [main]
+    # Who may push straight to a protected branch: 0 = no one, so every change
+    # goes through a merge request (merged by a Maintainer, pipeline green);
+    # 40 = Maintainers (e.g. -e gitlab_protected_branch_push_level=40 to seed
+    # a brand-new GitLab, then run again without it).
+    gitlab_protected_branch_push_level: 0
     gitlab_environments: [staging, production]
     # Group CI/CD variables, shared by all the projects. Values are never stored in git:
     # they are read from the environment of the machine running ansible
@@ -363,17 +368,18 @@
             group = Group.find_by_full_path(JSON.parse('{{ gitlab_group | to_json }}')['path'])
             envs = JSON.parse('{{ gitlab_environments | to_json }}')
             branches = JSON.parse('{{ gitlab_protected_branches | to_json }}')
+            push = {{ gitlab_protected_branch_push_level | int }}
             group.projects.each do |project|
               branches.each do |b|
                 pb = ProtectedBranch.find_by(project_id: project.id, name: b)
                 ok = pb && !pb.allow_force_push &&
-                     pb.push_access_levels.map(&:access_level) == [40] &&
+                     pb.push_access_levels.map(&:access_level) == [push] &&
                      pb.merge_access_levels.map(&:access_level) == [40]
                 next if ok
                 pb&.destroy
                 r = ProtectedBranches::CreateService.new(project, root,
                       name: b, allow_force_push: false,
-                      push_access_levels_attributes: [{access_level: 40}],
+                      push_access_levels_attributes: [{access_level: push}],
                       merge_access_levels_attributes: [{access_level: 40}]).execute
                 raise "protect #{project.path}/#{b}: #{r.errors.full_messages}" unless r.persisted?
                 puts "CREATED protected-branch #{project.path}/#{b}"

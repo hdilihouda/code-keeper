@@ -10,7 +10,7 @@ terraform {
 
   backend "s3" {
     bucket       = "cloud-design-tfstate-008041477168"
-    key          = "houda/cicd-iam/terraform.tfstate"
+    key          = "cicd-iam/terraform.tfstate"
     region       = "eu-north-1"
     encrypt      = true
     use_lockfile = true

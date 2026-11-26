@@ -12,10 +12,10 @@
 # environment of the person who runs it.
 #
 # Required:
-#   GITLAB_URL     e.g. http://10.1.15.3:8929
+#   GITLAB_URL     e.g. http://16.192.0.143:8929
 #   GITLAB_TOKEN   personal access token of a project owner (scope: api)
 # Optional:
-#   GITLAB_NAMESPACE   group or user that owns the projects        (default: root)
+#   GITLAB_NAMESPACE   group or user that owns the projects        (default: code-keeper)
 #   PROJECTS           space-separated project names               (default: the 3 apps)
 #   ECR_REGISTRY       <account>.dkr.ecr.<region>.amazonaws.com    -> variable ECR_REGISTRY
 #   SNYK_TOKEN                                                      -> variable SNYK_TOKEN
@@ -31,7 +31,7 @@ set -euo pipefail
 
 : "${GITLAB_URL:?set GITLAB_URL}"
 [ "${DRY_RUN:-0}" = 1 ] || : "${GITLAB_TOKEN:?set GITLAB_TOKEN}"
-NAMESPACE=${GITLAB_NAMESPACE:-root}
+NAMESPACE=${GITLAB_NAMESPACE:-code-keeper}
 PROJECTS=${PROJECTS:-"inventory-app billing-app api-gateway-app"}
 API="${GITLAB_URL%/}/api/v4"
 
@@ -85,8 +85,7 @@ for name in $PROJECTS; do
   code=$(gl PUT "/projects/$pid" \
          --data only_allow_merge_if_pipeline_succeeds=true \
          --data only_allow_merge_if_all_discussions_are_resolved=true \
-         --data remove_source_branch_after_merge=true \
-         --data merge_method=ff)
+         --data remove_source_branch_after_merge=true)
   report "merge needs a green pipeline + resolved discussions" "$code"
   # Required approval is a GitLab Premium feature: ignored (not an error) on CE.
   code=$(gl POST "/projects/$pid/approval_rules" --data name=Reviewer --data approvals_required=1)

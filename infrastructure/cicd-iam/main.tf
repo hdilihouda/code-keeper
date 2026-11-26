@@ -1,7 +1,10 @@
-# Least-privilege AWS identities for the GitLab pipelines (Task 9).
+# Least-privilege AWS identities for the application pipelines (Task 9).
 #
 #   ci-ecr-push           the `containerize` job: push images to ECR, nothing else
 #   ci-deploy-<env>       the deploy jobs: update the ECS services of ONE environment, nothing else
+#
+# The infrastructure pipeline keeps its own user (gitlab-ci-terraform, see
+# ../bootstrap): it needs to create resources, these users never do.
 #
 # No access keys are created here (they would end up in the Terraform state).
 # Create them by hand and store them as masked + protected GitLab variables:
@@ -12,12 +15,17 @@ data "aws_caller_identity" "current" {}
 
 locals {
   account_id = data.aws_caller_identity.current.account_id
-  ecr_arn    = "arn:aws:ecr:${var.aws_region}:${local.account_id}:repository/${var.ecr_repository_prefix}/*"
+  # The containerize job pushes the same image to staging's and production's
+  # repositories (<project_name>/<image>).
+  ecr_arns = [
+    for project_name in values(var.environments) :
+    "arn:aws:ecr:${var.aws_region}:${local.account_id}:repository/${project_name}/*"
+  ]
 }
 
 # ---------------------------------------------------------------- ECR push ----
 resource "aws_iam_user" "ecr_push" {
-  name = "${var.ecr_repository_prefix}-ci-ecr-push"
+  name = "${var.name_prefix}-ci-ecr-push"
 }
 
 data "aws_iam_policy_document" "ecr_push" {
@@ -28,16 +36,19 @@ data "aws_iam_policy_document" "ecr_push" {
     resources = ["*"]
   }
 
+  # What `docker push` needs (BatchGetImage: it reads an existing manifest
+  # before writing a tag). No GetDownloadUrlForLayer: it cannot pull layers.
   statement {
     sid = "PushImages"
     actions = [
       "ecr:BatchCheckLayerAvailability",
+      "ecr:BatchGetImage",
       "ecr:InitiateLayerUpload",
       "ecr:UploadLayerPart",
       "ecr:CompleteLayerUpload",
       "ecr:PutImage",
     ]
-    resources = [local.ecr_arn]
+    resources = local.ecr_arns
   }
 }
 
@@ -48,10 +59,12 @@ resource "aws_iam_user_policy" "ecr_push" {
 }
 
 # ------------------------------------------------------------- ECS deploy ----
+# What ci/ecs_deploy.py calls: DescribeServices, DescribeTaskDefinition,
+# RegisterTaskDefinition, UpdateService.
 resource "aws_iam_user" "deploy" {
   for_each = var.environments
 
-  name = "${var.ecr_repository_prefix}-ci-deploy-${each.key}"
+  name = "${var.name_prefix}-ci-deploy-${each.key}"
 }
 
 data "aws_iam_policy_document" "deploy" {
