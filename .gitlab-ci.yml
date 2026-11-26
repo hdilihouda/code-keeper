@@ -1,6 +1,8 @@
 # Infrastructure pipeline:
 #   Init -> Validate -> Plan -> Apply to Staging -> Approval -> Apply to Production
-# plus a manual destroy job per environment.
+# plus a manual destroy job per environment. After each apply, the RabbitMQ
+# broker image (images/rabbit-queue) is built and pushed to that environment's
+# ECR repository. A scheduled pipeline with RENOVATE=true only runs Renovate.
 #
 # Merge requests run Init and Validate only (no AWS access). The default branch
 # (main, protected) runs the whole pipeline: the AWS credentials are protected
@@ -8,6 +10,7 @@
 
 workflow:
   rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $RENOVATE == "true"
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
       when: never
@@ -42,9 +45,16 @@ default:
     paths: [.terraform-plugin-cache/]
     policy: pull
 
+# The scheduled Renovate pipeline runs only the renovate job.
+.skip_renovate:
+  rules:
+    - if: $RENOVATE == "true"
+      when: never
+
 # Jobs that need AWS access: only on the protected default branch.
 .on_main:
   rules:
+    - !reference [.skip_renovate, rules]
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true"
 
 .deploy:
@@ -54,6 +64,9 @@ default:
 # ---------- Init ----------
 init:
   stage: init
+  rules:
+    - !reference [.skip_renovate, rules]
+    - when: on_success
   cache:
     key:
       files: [modules/networking/.terraform.lock.hcl, modules/platform/.terraform.lock.hcl]
@@ -72,6 +85,9 @@ init:
 # ---------- Validate ----------
 validate:
   stage: validate
+  rules:
+    - !reference [.skip_renovate, rules]
+    - when: on_success
   script:
     - bash scripts/ci.sh validate
 
@@ -107,12 +123,44 @@ apply:staging:
   script:
     - bash scripts/ci.sh apply staging
 
+# ---------- RabbitMQ broker image ----------
+# Built with Docker-in-Docker on the (privileged) build runner and pushed with
+# the commit's tag and :latest, which the rabbit-queue task definition runs.
+# ECS keeps retrying a service whose image is missing, so a first deployment
+# starts by itself once the image is there.
+.broker_image:
+  rules: !reference [.on_main, rules]
+  image: docker:27
+  services: [docker:27-dind]
+  variables:
+    DOCKER_HOST: tcp://docker:2375
+    DOCKER_TLS_CERTDIR: ""
+    FF_NETWORK_PER_BUILD: "true"
+    IMAGE: $ECR_REGISTRY/$REPOSITORY
+  cache: []
+  before_script:
+    - apk add --no-cache aws-cli >/dev/null
+    - test -n "$ECR_REGISTRY" || { echo "ECR_REGISTRY is not set"; exit 1; }
+  script:
+    - aws ecr get-login-password --region "$AWS_DEFAULT_REGION" | docker login --username AWS --password-stdin "$ECR_REGISTRY"
+    # Fargate runs x86_64; no provenance attestation so ECR/Inspector can scan the tag.
+    - docker build --platform linux/amd64 --provenance=false -t "$IMAGE:$CI_COMMIT_SHORT_SHA" -t "$IMAGE:latest" images/rabbit-queue
+    - docker push "$IMAGE:$CI_COMMIT_SHORT_SHA"
+    - docker push "$IMAGE:latest"
+
+broker-image:staging:
+  extends: .broker_image
+  stage: apply-staging
+  needs: [apply:staging]
+  variables: {REPOSITORY: cloud-design-stg/rabbit-queue}
+
 # ---------- Approval ----------
 approve:production:
   extends: .deploy
   stage: approval
   needs: [apply:staging]
   rules:
+    - !reference [.skip_renovate, rules]
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true"
       when: manual
       allow_failure: false
@@ -133,12 +181,19 @@ apply:production:
   script:
     - bash scripts/ci.sh apply production
 
+broker-image:production:
+  extends: .broker_image
+  stage: apply-production
+  needs: [apply:production]
+  variables: {REPOSITORY: cloud-design-prd/rabbit-queue}
+
 # ---------- Destroy (manual) ----------
 .destroy:
   extends: .deploy
   stage: destroy
   needs: []
   rules:
+    - !reference [.skip_renovate, rules]
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true"
       when: manual
       allow_failure: true # optional: does not block the pipeline
@@ -160,3 +215,28 @@ destroy:production:
   environment:
     name: production
     action: stop
+
+# ---------- Renovate (scheduled) ----------
+# Keeps the Terraform providers, the CI images and the broker's base image up
+# to date: a pipeline schedule on main with RENOVATE=true runs it (e.g. every
+# night). RENOVATE_TOKEN is a masked project access token (api,
+# write_repository). Every update arrives as a merge request and goes through
+# the normal pipeline and review.
+renovate:
+  stage: init
+  image:
+    name: renovate/renovate:39
+    entrypoint: [""]
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $RENOVATE == "true"
+  before_script: []
+  cache: []
+  variables:
+    RENOVATE_PLATFORM: gitlab
+    RENOVATE_ENDPOINT: $CI_API_V4_URL
+    RENOVATE_REPOSITORIES: $CI_PROJECT_PATH
+    RENOVATE_ONBOARDING: "false"
+    RENOVATE_REQUIRE_CONFIG: required
+    LOG_LEVEL: info
+  script:
+    - renovate

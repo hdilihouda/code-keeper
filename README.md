@@ -4,6 +4,57 @@ Terraform code for the `cloud-design` stack, deployed as two independent
 environments, **staging** and **production**, with the same design, resources
 and services.
 
+## Architecture (one environment)
+
+Staging and production are two copies of this, each in its own VPC.
+
+```mermaid
+flowchart TB
+  user["Client<br/>(Cognito JWT)"] -->|HTTPS| alb
+
+  subgraph vpc["VPC 10.10.0.0/16 (staging) / 10.20.0.0/16 (production)"]
+    subgraph public["Public subnets (2 AZs)"]
+      alb["Application Load Balancer"]
+      nat["NAT gateway"]
+    end
+    subgraph private["Private subnets (2 AZs)"]
+      subgraph ecs["ECS cluster (Fargate)"]
+        gw["api-gateway-app<br/>auto-scaled"]
+        inv["inventory-app<br/>auto-scaled"]
+        bill["billing-app<br/>auto-scaled"]
+        mq["rabbit-queue<br/>1 task"]
+      end
+      invdb[("RDS PostgreSQL<br/>inventory")]
+      billdb[("RDS PostgreSQL<br/>billing")]
+      efs[("EFS<br/>RabbitMQ data")]
+    end
+  end
+
+  alb --> gw
+  gw -->|"HTTP, Cloud Map *.local"| inv
+  gw -->|AMQP| mq
+  mq --> bill
+  inv --> invdb
+  bill --> billdb
+  mq --- efs
+  ecs -.->|pull images| ecr[("ECR<br/>cloud-design-stg/* or -prd/*")]
+  ecs -.->|secrets| sm[("Secrets Manager")]
+  ecs -.->|logs, metrics| cw["CloudWatch dashboard + alarms"] --> sns["SNS: alert email"]
+  private -->|outbound| nat
+```
+
+## How the pipeline deploys it
+
+```mermaid
+flowchart LR
+  push["push / merge to main"] --> init --> validate --> plan["plan<br/>staging + production<br/>(artifacts)"]
+  plan --> as["apply:staging<br/>6 modules in order"] --> bs["broker-image:staging"]
+  as --> ap{"approve:production<br/>manual"} --> apr["apply:production"] --> bp["broker-image:production"]
+  mr["merge request"] --> init2["init"] --> validate2["validate"]
+  state[("S3 state<br/>staging/* production/*")] -.- as
+  state -.- apr
+```
+
 ## Layout
 
 ```
@@ -17,7 +68,12 @@ modules/                 the Terraform code, written once
 environments/
   staging/               backend.hcl, common.tfvars, one <module>.tfvars each
   production/            same files, production values
+images/rabbit-queue/     the RabbitMQ broker image (part of the infrastructure)
+bootstrap/               least-privilege IAM policies for the pipeline user (run once by an admin)
 scripts/tf.sh            runs terraform for one module of one environment
+scripts/ci.sh            the pipeline steps (init, validate, plan, apply, destroy)
+scripts/push-images.sh   build and push images to one environment's ECR by hand
+renovate.json            Renovate configuration (dependency updates)
 ```
 
 Each module is its own Terraform root with its own state. The modules read
@@ -105,8 +161,10 @@ environment, so staging and production never share one.
 | validate | `validate` | `docker`, `build` runner | every pipeline: `terraform fmt -check` and `terraform validate` |
 | plan | `plan:staging`, `plan:production` | `docker`, `build` runner | `main`: plans kept as artifacts (`plans/<env>/`, one `.txt` per module to review) |
 | apply-staging | `apply:staging` | protected `deploy` runner | `main`, after the plans |
+| apply-staging | `broker-image:staging` | `docker`, `build` runner (Docker-in-Docker) | after `apply:staging`: builds `images/rabbit-queue`, pushes it to `cloud-design-stg/rabbit-queue` |
 | approval | `approve:production` | protected `deploy` runner | manual: production waits until someone runs it |
 | apply-production | `apply:production` | protected `deploy` runner | after the approval |
+| apply-production | `broker-image:production` | `docker`, `build` runner (Docker-in-Docker) | after `apply:production`: pushes to `cloud-design-prd/rabbit-queue` |
 | destroy | `destroy:staging`, `destroy:production` | protected `deploy` runner | manual, optional |
 
 Merge requests only run `init` and `validate`: the AWS credentials are
@@ -117,9 +175,28 @@ are applied. `plan` marks it `deferred` and `apply` plans it right before
 applying it (the plan is printed in the job log). `apply` also re-plans a
 module when a module it depends on changed in the same run.
 
-The pipeline needs these GitLab CI/CD variables (masked, protected):
-`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_DEFAULT_REGION` and
-`TF_VAR_alert_email`.
+The pipeline needs these GitLab CI/CD variables, set on the group by the
+`ansible-gitlab` playbook: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
+`AWS_DEFAULT_REGION`, `TF_VAR_alert_email` (masked, protected) and
+`ECR_REGISTRY` (the broker image's registry).
+
+The application images are pushed by each application's own pipeline; the
+broker image is pushed here because RabbitMQ is part of the infrastructure.
+
+## Keeping dependencies up to date
+
+- **Renovate** (`renovate.json`, `renovate` job): a pipeline schedule on `main`
+  with the variable `RENOVATE=true` runs it, e.g. nightly. It opens merge
+  requests for new Terraform provider versions (with the lock files), the
+  Terraform and CI tool images and the broker's base image; each goes through
+  the normal pipeline (validate, plan) and review. Security fixes are proposed
+  at any time. Setup: a project access token with `api` and
+  `write_repository` as the masked variable `RENOVATE_TOKEN`, then
+  **Build > Pipeline schedules > New schedule** with `RENOVATE=true`.
+- Versions are pinned (provider lock files, `hashicorp/terraform:1.17.2`), so
+  nothing changes without a reviewed merge request.
+- Images are scanned: Amazon Inspector re-scans every pushed image
+  continuously and reports new vulnerabilities (`ecr` module).
 
 ## Account-wide settings
 
