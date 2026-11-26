@@ -47,15 +47,6 @@ removed: `infrastructure/` and `ansible-gitlab/` replace them, and
 `ansible-gitlab/scripts/up.sh` / `down.sh` replace `scripts/deploy.sh` /
 `destroy.sh` for the parts they covered.
 
-------------|---------------|
-| [`ansible-gitlab`](http://10.1.15.3:8929/code-keeper/ansible-gitlab) | `deploy-gitlab.yml`: Docker, GitLab CE, users, group and projects, protected branches, CI/CD variables, the two runners |
-| [`infrastructure`](http://10.1.15.3:8929/code-keeper/infrastructure) | the six Terraform modules, `environments/staging` and `environments/production`, the infrastructure pipeline, the RabbitMQ image, `bootstrap/` (least-privilege IAM) |
-| [`inventory-app`](http://10.1.15.3:8929/code-keeper/inventory-app), [`billing-app`](http://10.1.15.3:8929/code-keeper/billing-app), [`api-gateway-app`](http://10.1.15.3:8929/code-keeper/api-gateway-app) | each application's code, tests, Dockerfile and CI/CD pipeline |
-
-The `ansible/` and `terraform/` folders of this repository are the starting
-point (the `cloud-design` project and the first playbook); the maintained
-versions are in `ansible-gitlab` and `infrastructure`.
-
 ---
 
 ## Aymen's tasks
@@ -101,14 +92,14 @@ versions are in `ansible-gitlab` and `infrastructure`.
       be reviewed
 - [x] `Apply to Staging`: create, update or delete the staging resources
 - [x] `Approval`: add a manual approval step before production
-- [ ] `Apply to Production`: create, update or delete the production
+- [x] `Apply to Production`: create, update or delete the production
       resources
 - [x] Add a manual `destroy` job to delete an environment
 
 ### Task 5: Infrastructure security and bonus
 
 - [x] Only run the pipeline's apply jobs on protected branches
-- [ ] Give the pipeline's AWS account the least privilege it needs
+- [x] Give the pipeline's AWS account the least privilege it needs
 - [x] Store all credentials as masked and protected GitLab variables
 - [ ] Bonus: run `tfsec` in the pipeline
 - [ ] Bonus: run `Infracost` to estimate the cost of each change
@@ -120,50 +111,50 @@ versions are in `ansible-gitlab` and `infrastructure`.
 
 ### Task 6: Application repositories
 
-- [ ] Create the 3 repositories: `inventory-app`, `billing-app`,
+- [x] Create the 3 repositories: `inventory-app`, `billing-app`,
       `api-gateway-app`
-- [ ] Put the source code and the Dockerfile of each application in its own
+- [x] Put the source code and the Dockerfile of each application in its own
       repository
-- [ ] Write unit tests for each application
-- [ ] Write integration tests (with the database and RabbitMQ)
+- [x] Write unit tests for each application
+- [x] Write integration tests (with the database and RabbitMQ)
 
 ### Task 7: CI pipeline (in every repository)
 
-- [ ] Trigger it on every push and every merge request
-- [ ] `Build`: build and package the application
-- [ ] `Test`: run the unit and integration tests
-- [ ] `Scan`: scan the code and the dependencies (SonarQube or Snyk)
-- [ ] `Containerization`: build the Docker image and push it to the registry
+- [x] Trigger it on every push and every merge request
+- [x] `Build`: build and package the application
+- [x] `Test`: run the unit and integration tests
+- [x] `Scan`: scan the code and the dependencies (SonarQube or Snyk)
+- [x] `Containerization`: build the Docker image and push it to the registry
       (AWS ECR)
 
 ### Task 8: CD pipeline (in every repository)
 
-- [ ] Trigger it automatically after the CI succeeds
-- [ ] `Deploy to Staging`: deploy the new version to staging
-- [ ] `Approval`: add a manual approval before production
-- [ ] `Deploy to Production`: deploy with zero downtime (rolling update and
+- [x] Trigger it automatically after the CI succeeds
+- [x] `Deploy to Staging`: deploy the new version to staging
+- [x] `Approval`: add a manual approval before production
+- [x] `Deploy to Production`: deploy with zero downtime (rolling update and
       health checks)
 - [ ] Check the whole flow: a code change → rebuild → staging → approval →
       production
 
 ### Task 9: Application security
 
-- [ ] Protect the `main` branch: merges only through a reviewed merge request
-- [ ] Only allow the deploy jobs to run on protected branches
-- [ ] Keep no credentials in the code: use masked and protected GitLab
+- [x] Protect the `main` branch: merges only through a reviewed merge request
+- [x] Only allow the deploy jobs to run on protected branches
+- [x] Keep no credentials in the code: use masked and protected GitLab
       variables
 - [ ] Give the deploy account the least privilege it needs (ECR and ECS only)
-- [ ] Keep dependencies and tools up to date automatically (Renovate or
+- [x] Keep dependencies and tools up to date automatically (Renovate or
       Dependabot)
-- [ ] Scan the Docker images (Trivy)
+- [x] Scan the Docker images (Trivy)
 
 ### Task 10: Documentation and audit
 
-- [ ] Write the final `README.md`: prerequisites, configuration, setup, usage
-- [ ] Explain the pipeline design and the tools used, with diagrams
-- [ ] Prepare the audit demo: GitLab with Ansible, the pipelines, and a
+- [x] Write the final `README.md`: prerequisites, configuration, setup, usage
+- [x] Explain the pipeline design and the tools used, with diagrams
+- [x] Prepare the audit demo: GitLab with Ansible, the pipelines, and a
       deployment to staging and then production
-- [ ] Prepare the role play questions and answers
+- [x] Prepare the role play questions and answers
 
 ---
 
