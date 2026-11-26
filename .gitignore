@@ -48,3 +48,7 @@ __pycache__/
 .venv/
 venv/
 .pytest_cache/inventory-app/
+# Application services: each lives in its own GitLab repository
+inventory-app/
+billing-app/
+api-gateway-app/
