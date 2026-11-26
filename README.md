@@ -73,6 +73,7 @@ inventory.ini               the GitLab host(s): local machine or EC2
 ansible.cfg                 uses inventory.ini by default
 requirements.txt            Ansible version for the control machine
 .gitlab-ci.yml              syntax check and task list on every merge request and on main
+renovate.json               Renovate configuration (dependency updates)
 ```
 
 ## Prerequisites
@@ -152,6 +153,15 @@ each job page shows which runner ran it.
   protected branches.
 - The pipeline's AWS user has least-privilege permissions (see the
   `infrastructure` repository, `bootstrap/`).
+
+## Keeping dependencies up to date
+
+- **Renovate** (`renovate.json`, `renovate` job) proposes merge requests for
+  new `ansible-core` versions (`requirements.txt`) and the CI image; each goes
+  through the pipeline's checks and review. Setup: a project access token
+  (`api`, `write_repository`) as the masked variable `RENOVATE_TOKEN`, then a
+  pipeline schedule on `main` with `RENOVATE=true`.
+- Versions are pinned (`requirements.txt`), so nothing changes unreviewed.
 
 ## Updating GitLab and the runner
 

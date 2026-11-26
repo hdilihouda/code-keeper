@@ -4,6 +4,7 @@
 
 workflow:
   rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $RENOVATE == "true"
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
       when: never
@@ -19,12 +20,43 @@ default:
     - pip install --quiet --no-cache-dir -r requirements.txt
     - ansible-playbook --version | head -1
 
+# The scheduled Renovate pipeline runs only the renovate job.
+.checks:
+  rules:
+    - if: $RENOVATE == "true"
+      when: never
+    - when: on_success
+
 syntax:
+  extends: .checks
   stage: validate
   script:
     - ansible-playbook --syntax-check deploy-gitlab.yml
 
 list-tasks:
+  extends: .checks
   stage: validate
   script:
     - ansible-playbook --list-tasks deploy-gitlab.yml
+
+# Keeps Ansible (requirements.txt) and the CI image up to date: a pipeline
+# schedule on main with RENOVATE=true runs it. RENOVATE_TOKEN is a masked
+# project access token (api, write_repository). Updates arrive as merge
+# requests and go through the checks above and review.
+renovate:
+  stage: validate
+  image:
+    name: renovate/renovate:39
+    entrypoint: [""]
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $RENOVATE == "true"
+  before_script: []
+  variables:
+    RENOVATE_PLATFORM: gitlab
+    RENOVATE_ENDPOINT: $CI_API_V4_URL
+    RENOVATE_REPOSITORIES: $CI_PROJECT_PATH
+    RENOVATE_ONBOARDING: "false"
+    RENOVATE_REQUIRE_CONFIG: required
+    LOG_LEVEL: info
+  script:
+    - renovate
