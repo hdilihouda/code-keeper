@@ -17,10 +17,10 @@ About 25 minutes. Run through section 0 the day before and again one hour before
 
 ## 1. GitLab deployed with Ansible (5 min)
 
-1. Show `ansible/deploy-gitlab.yml` and explain it: persistent directories, `docker-compose.yml` for GitLab CE, start.
-2. Run it live (it is idempotent, so on a running GitLab it reports no change):
+1. Show `ansible-gitlab/deploy-gitlab.yml` and explain it: Docker install, persistent directories, `docker-compose.yml` for GitLab CE, users, group and projects, protected branches, CI/CD variables, the two runners (`tasks/register-runner.yml`).
+2. Run it live (it is idempotent, so on a running GitLab it reports no change). Check first that `ansible-gitlab/inventory.ini` points to the EC2 host, not the local line:
    ```bash
-   ansible-playbook -i ansible/inventory.ini ansible/deploy-gitlab.yml
+   cd ansible-gitlab && ansible-playbook -i inventory.ini deploy-gitlab.yml
    ```
 3. In GitLab show: users (Aymen, Houda, reviewer), sign-up disabled, the projects, the runner.
 4. **Say**: what is automated by Ansible and what is still manual (see README section 10) - be upfront.
@@ -50,7 +50,7 @@ About 25 minutes. Run through section 0 the day before and again one hour before
 ## 4. Security and automation (3 min)
 
 - Trivy result in the `containerize` log; Snyk result in the `scan-*` jobs; ECR scan findings in the console.
-- IAM: show the three CI users and their policies (`terraform/houda/cicd-iam`): ECR push only, ECS update of one environment only.
+- IAM: the pipelines use the `gitlab-ci-terraform` user (key in the GitLab group variables). Show its three scoped policies in `infrastructure/bootstrap/policies/`: only `cloud-design-*` resources, no IAM users or keys, no EC2, and its own permissions are out of its reach. Then show `terraform/houda/cicd-iam`: the next step, written but not applied yet, with one ECR-push user and one deploy user per environment.
 - Renovate: show the schedule and a merge request it opened.
 - Show that no secret is in any repository (`git grep -i secret`, `.env.example`).
 
