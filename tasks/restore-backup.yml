@@ -100,6 +100,23 @@
       retries: "{{ (gitlab_ready_timeout / 10) | int }}"
       delay: 10
 
+    # The restored database has the old GitLab's runners: the tokens this host's
+    # runner container holds are no longer valid. Removing its registrations
+    # makes the runner tasks below register both runners again. (No runner
+    # container yet on a brand-new host: nothing to remove.)
+    - name: Restore | forget this host's runner registrations
+      ansible.builtin.command:
+        argv:
+          - docker
+          - exec
+          - gitlab-runner
+          - sh
+          - -c
+          - sed -i '/^\[\[runners\]\]/,$d' /etc/gitlab-runner/config.toml
+      register: forget_runners
+      changed_when: forget_runners.rc == 0
+      failed_when: false
+
     - name: Restore | remove the copies from /tmp and leave the marker
       ansible.builtin.shell: |
         rm -f "/tmp/{{ restore_file }}" /tmp/gitlab-secrets.json
