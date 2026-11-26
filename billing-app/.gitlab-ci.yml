@@ -1,0 +1,256 @@
+# CI/CD pipeline for billing-app
+#
+#   CI : build -> test -> scan -> containerize        (every push and every merge request)
+#   CD : deploy-staging -> approval -> deploy-production   (protected default branch only, after CI is green)
+#   Renovate: a scheduled pipeline (RENOVATE=true) opens merge requests that update dependencies.
+#
+# Required CI/CD variables (Settings > CI/CD > Variables) are listed in README.md.
+
+workflow:
+  rules:
+    # One pipeline per merge request, and none for a branch that has an open MR
+    # (otherwise every push would run twice).
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_COMMIT_BRANCH
+
+stages:
+  - build
+  - test
+  - scan
+  - containerize
+  - deploy-staging
+  - approval
+  - deploy-production
+
+variables:
+  APP_NAME: billing-app
+  ECS_SERVICE: billing-service
+  ECS_CONTAINER: billing-app
+  # One repository per environment (infrastructure repo, ecr module).
+  ECR_REPOSITORY_STAGING: cloud-design-stg/billing-app
+  ECR_REPOSITORY_PRODUCTION: cloud-design-prd/billing-app
+  AWS_DEFAULT_REGION: eu-north-1
+  PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+  # Docker-in-Docker (the runner must be registered with privileged = true)
+  DOCKER_HOST: tcp://docker:2375
+  DOCKER_TLS_CERTDIR: ""
+  DOCKER_DRIVER: overlay2
+  # One network per job, so the job reaches its docker:dind service as `docker`
+  # (also works where the runner's engine is Podman, which has no container links).
+  FF_NETWORK_PER_BUILD: "true"
+
+default:
+  interruptible: true
+  # The group runners only take tagged jobs: CI jobs use the build runner,
+  # deploy jobs (below) the protected deploy runner.
+  tags: [docker, build]
+
+.python:
+  image: python:3.12-slim-trixie
+  cache:
+    key: pip-$CI_PROJECT_PATH_SLUG
+    paths:
+      - .cache/pip
+
+# Every job extends .ci: the scheduled Renovate pipeline runs only the
+# `renovate` job, never the build/test/deploy jobs.
+.ci:
+  rules:
+    - if: $RENOVATE == "true"
+      when: never
+    - when: on_success
+
+# Deploy-type jobs (and the production approval) run only on the protected
+# default branch, after a push: never on a feature branch, a merge request,
+# a tag or a manually created pipeline. Protected variables (AWS keys) are
+# not even exposed to other branches.
+.on-protected-default-branch:
+  rules:
+    - if: $RENOVATE == "true"
+      when: never
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true" && $CI_PIPELINE_SOURCE == "push"
+
+# ---------------------------------------------------------------- build ----
+build:
+  extends: [.python, .ci]
+  stage: build
+  script:
+    - python -m venv .venv
+    - . .venv/bin/activate
+    - pip install -r src/requirements.txt
+    - python -m compileall -q src          # fails on syntax errors
+    - mkdir -p dist
+    - tar -czf "dist/${APP_NAME}-${CI_COMMIT_SHORT_SHA}.tar.gz" -C src .
+  artifacts:
+    paths:
+      - dist/
+    expire_in: 1 week
+
+# ----------------------------------------------------------------- test ----
+unit-tests:
+  extends: [.python, .ci]
+  stage: test
+  script:
+    - pip install -r tests/requirements.txt
+    - pytest tests/unit --junitxml=report-unit.xml --cov=src/app --cov-report=term --cov-report=xml:coverage.xml
+  coverage: '/^TOTAL.*\s+(\d+(?:\.\d+)?)%$/'
+  artifacts:
+    when: always
+    reports:
+      junit: report-unit.xml
+      coverage_report:
+        coverage_format: cobertura
+        path: coverage.xml
+
+integration-tests:
+  extends: .ci
+  stage: test
+  image: docker:27
+  services:
+    - docker:27-dind
+  script:
+    # PostgreSQL / RabbitMQ / the real app image / the pytest runner,
+    # see docker-compose.test.yml
+    - docker compose -f docker-compose.test.yml up --build --abort-on-container-exit --exit-code-from integration-tests
+  after_script:
+    - docker compose -f docker-compose.test.yml down -v || true
+
+# ----------------------------------------------------------------- scan ----
+# Snyk (SNYK_TOKEN is a masked CI/CD variable).
+scan-dependencies:
+  extends: .ci
+  stage: scan
+  image:
+    name: snyk/snyk:python-3.12
+    entrypoint: [""]
+  script:
+    - test -n "$SNYK_TOKEN" || { echo "SNYK_TOKEN is not set"; exit 1; }
+    - pip install -q -r src/requirements.txt
+    - snyk test --file=src/requirements.txt --package-manager=pip --severity-threshold=high
+
+scan-code:
+  extends: .ci
+  stage: scan
+  image:
+    name: snyk/snyk:python-3.12
+    entrypoint: [""]
+  # Snyk Code (SAST) must be enabled for the Snyk organisation; findings are
+  # reported but do not block the pipeline.
+  allow_failure: true
+  script:
+    - test -n "$SNYK_TOKEN" || { echo "SNYK_TOKEN is not set"; exit 1; }
+    - snyk code test src --severity-threshold=high
+
+# --------------------------------------------------------- containerize ----
+# Every pipeline builds the image (proves the Dockerfile works) and scans it
+# with Trivy; only the default branch pushes it to ECR, and only if the scan
+# found no fixable HIGH/CRITICAL vulnerability, so a vulnerable image never
+# reaches the registry. (ECR/Inspector keeps re-scanning pushed images.)
+containerize:
+  extends: .ci
+  stage: containerize
+  image: docker:27
+  services:
+    - docker:27-dind
+  variables:
+    IMAGE: "$ECR_REGISTRY/$ECR_REPOSITORY_STAGING:$CI_COMMIT_SHORT_SHA"
+  before_script:
+    - apk add --no-cache aws-cli
+  script:
+    # Fargate runs x86_64; no provenance attestation so ECR/Inspector can scan the tag.
+    - docker build --platform linux/amd64 --provenance=false -t "$IMAGE" .
+    # Trivy scan of the OS packages and Python libraries inside the image.
+    # It runs next to the daemon (the docker.sock path is the daemon's own).
+    - >
+      docker run --rm -v /var/run/docker.sock:/var/run/docker.sock
+      aquasec/trivy:0.58.1 image --no-progress
+      --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "$IMAGE"
+    - |
+      if [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ] && [ "$CI_PIPELINE_SOURCE" = "push" ]; then
+        aws ecr get-login-password --region "$AWS_DEFAULT_REGION" | docker login --username AWS --password-stdin "$ECR_REGISTRY"
+        # The same image goes to staging's and production's repositories: what is
+        # approved for production is exactly what was tested in staging.
+        for repo in "$ECR_REPOSITORY_STAGING" "$ECR_REPOSITORY_PRODUCTION"; do
+          for tag in "$CI_COMMIT_SHORT_SHA" latest; do
+            docker tag "$IMAGE" "$ECR_REGISTRY/$repo:$tag"
+            docker push "$ECR_REGISTRY/$repo:$tag"
+          done
+        done
+      else
+        echo "Not the default branch: image built but not pushed."
+      fi
+
+# --------------------------------------------------------------- deploy ----
+# Staging and production use separate GitLab environments, so AWS credentials
+# and ECS_CLUSTER can be scoped per environment (least privilege).
+.deploy:
+  extends: [.python, .on-protected-default-branch]
+  tags: [deploy]
+  before_script:
+    - pip install -q -r ci/requirements.txt
+  script:
+    # Rolling update (100 % healthy minimum, 200 % maximum) with health checks
+    # and automatic rollback: see ci/ecs_deploy.py.
+    - python ci/ecs_deploy.py --cluster "$ECS_CLUSTER" --service "$ECS_SERVICE" --container "$ECS_CONTAINER" --image "$IMAGE"
+
+deploy-staging:
+  extends: .deploy
+  stage: deploy-staging
+  needs: [containerize, integration-tests, unit-tests, scan-dependencies]
+  variables:
+    ECS_CLUSTER: cloud-design-stg-cluster
+    IMAGE: "$ECR_REGISTRY/$ECR_REPOSITORY_STAGING:$CI_COMMIT_SHORT_SHA"
+  environment:
+    name: staging
+  resource_group: staging
+
+# Manual gate: a maintainer must click "play" before anything reaches
+# production. The pipeline stays blocked here until then.
+approve-production:
+  extends: .on-protected-default-branch
+  stage: approval
+  image: alpine:3.20
+  tags: [deploy]
+  needs: [deploy-staging]
+  environment:
+    name: production-approval
+  when: manual
+  allow_failure: false
+  script:
+    - echo "Production deployment approved by ${GITLAB_USER_LOGIN}"
+
+deploy-production:
+  extends: .deploy
+  stage: deploy-production
+  needs: [approve-production]
+  variables:
+    ECS_CLUSTER: cloud-design-prd-cluster
+    IMAGE: "$ECR_REGISTRY/$ECR_REPOSITORY_PRODUCTION:$CI_COMMIT_SHORT_SHA"
+  environment:
+    name: production
+  resource_group: production
+
+# ------------------------------------------------------------- renovate ----
+# Keeps dependencies and tools up to date: runs from a pipeline schedule
+# (CI/CD > Schedules, variable RENOVATE=true, e.g. every night). RENOVATE_TOKEN
+# is a masked project access token (api + write_repository). Renovate opens a
+# merge request per update (see renovate.json); they go through the normal CI
+# and review before they reach main.
+renovate:
+  stage: build
+  image:
+    name: renovate/renovate:39
+    entrypoint: [""]
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $RENOVATE == "true"
+  variables:
+    RENOVATE_PLATFORM: gitlab
+    RENOVATE_ENDPOINT: $CI_API_V4_URL
+    RENOVATE_REPOSITORIES: $CI_PROJECT_PATH
+    RENOVATE_ONBOARDING: "false"
+    RENOVATE_REQUIRE_CONFIG: required
+    LOG_LEVEL: info
+  script:
+    - renovate

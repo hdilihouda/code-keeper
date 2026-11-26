@@ -1,0 +1,26 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "timezone": "Europe/Paris",
+  "schedule": ["before 6am on monday"],
+  "prConcurrentLimit": 5,
+  "labels": ["dependencies"],
+  "enabledManagers": ["pip_requirements", "dockerfile", "docker-compose", "gitlabci"],
+  "vulnerabilityAlerts": {
+    "labels": ["security"],
+    "schedule": ["at any time"]
+  },
+  "packageRules": [
+    {
+      "description": "One merge request for all minor and patch updates of the Python dependencies",
+      "matchManagers": ["pip_requirements"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "python dependencies (minor and patch)"
+    },
+    {
+      "description": "Base images and CI tool images (python, docker, snyk, trivy, renovate)",
+      "matchManagers": ["dockerfile", "docker-compose", "gitlabci"],
+      "groupName": "docker images and CI tools"
+    }
+  ]
+}

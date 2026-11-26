@@ -6,6 +6,8 @@ Amazon Cognito and call the API over HTTPS through a load balancer. Billing
 orders go through a RabbitMQ queue, so none is lost while the billing service
 is down.
 
+
+
 | Section | What you find there |
 |---------|---------------------|
 | [1. Architecture](#1-architecture) | What runs where, with diagrams, and the monitoring |

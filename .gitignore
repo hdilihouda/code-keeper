@@ -47,4 +47,4 @@ __pycache__/
 *.py[cod]
 .venv/
 venv/
-.pytest_cache/
+.pytest_cache/inventory-app/
