@@ -10,6 +10,12 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 FROM python:3.12-slim-trixie
 
+# Debian security updates published after the base image was built (Trivy in
+# the pipeline blocks images with fixable HIGH/CRITICAL vulnerabilities).
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/*
+
 RUN useradd --create-home appuser
 
 # billing-app logs with print(): unbuffered, orders show up in the logs at once.

@@ -8,7 +8,7 @@ from threading import Thread
 import pika
 from flask import Flask, jsonify
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
-from app.database import SessionLocal, Base, engine
+from app.database import SessionLocal, Base, engine, ensure_database
 from app.models import Order
 
 def required_environment(name):
@@ -47,6 +47,8 @@ def start_health_server():
 def init_db():
     while True:
         try:
+            if ensure_database():
+                print(" [*] Created the billing database", flush=True)
             Base.metadata.create_all(bind=engine)
             return
         except SQLAlchemyError as error:

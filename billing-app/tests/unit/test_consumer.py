@@ -88,9 +88,20 @@ def test_init_db_retries_until_database_is_ready(monkeypatch):
         if calls["n"] < 3:
             raise SQLAlchemyError("not ready")
 
+    monkeypatch.setattr(consumer, "ensure_database", lambda: False)
     monkeypatch.setattr(consumer.Base.metadata, "create_all", create_all)
     consumer.init_db()
     assert calls["n"] == 3
+
+
+def test_init_db_creates_the_database_before_the_tables(monkeypatch):
+    order = []
+    monkeypatch.setattr(consumer, "ensure_database", lambda: order.append("database") or True)
+    monkeypatch.setattr(consumer.Base.metadata, "create_all", lambda bind: order.append("tables"))
+
+    consumer.init_db()
+
+    assert order == ["database", "tables"]
 
 
 # ---- SIGTERM / health ------------------------------------------------------

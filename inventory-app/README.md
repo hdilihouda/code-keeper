@@ -62,7 +62,7 @@ ECS rolled the deployment back.
 | Rule | How it is enforced |
 |---|---|
 | `main` only changes through a reviewed merge request | `main` is protected (nobody pushes, Maintainers merge); merge needs a green pipeline and resolved discussions (set by the `ansible-gitlab` playbook) |
-| Deploy jobs only run on protected branches | `rules:` in `.gitlab-ci.yml` require `$CI_COMMIT_REF_PROTECTED == "true"` on the default branch after a push; AWS keys are *protected* variables, so no other branch can even read them |
+| Deploy jobs only run on protected branches | `rules:` in `.gitlab-ci.yml` require `$CI_COMMIT_REF_PROTECTED == "true"` on the default branch after a push or a Maintainer's "Run pipeline"; AWS keys are *protected* variables, so no other branch can even read them |
 | No credentials in the code | only `.env.example` with placeholders is committed; everything else is a masked (and protected) CI/CD variable |
 | Least privilege | the pipeline's IAM user only has the permissions the stack needs (ECR push to `cloud-design-*` repositories, ECS deploys, roles `cloud-design-*` passed to ECS tasks only): `infrastructure/bootstrap` |
 | Up-to-date dependencies | Renovate (`renovate.json` + the scheduled `renovate` job) |

@@ -1,6 +1,6 @@
 import pika
 import requests
-from flask import Blueprint, Response, jsonify, request
+from flask import Blueprint, jsonify, request
 
 from app.auth import require_cognito_token, required_environment
 
@@ -63,10 +63,14 @@ def publish_to_rabbitmq(message_body):
 def proxy_to_inventory(path):
     target_url = f"{INVENTORY_SERVICE_URL}/api/movies"
     if path:
-        target_url = f"{target_url}/{path}"
-        
+        # inventory-app only has /api/movies/<id>: anything but a movie id
+        # never reaches it (no other path on the inventory host, SSRF).
+        if not path.isdigit():
+            return jsonify({"error": "Movie not found"}), 404
+        target_url = f"{target_url}/{int(path)}"
+
     headers = {key: value for key, value in request.headers if key.lower() != 'host'}
-    
+
     try:
         resp = requests.request(
             method=request.method,
@@ -77,13 +81,23 @@ def proxy_to_inventory(path):
             allow_redirects=False,
             timeout=10
         )
-        excluded_headers = ['content-encoding', 'content-length', 'transfer-encoding', 'connection']
-        resp_headers = [(name, value) for (name, value) in resp.raw.headers.items()
-                        if name.lower() not in excluded_headers]
-        
-        return Response(resp.content, resp.status_code, resp_headers)
     except requests.exceptions.RequestException:
         return jsonify({"error": "Inventory service unavailable"}), 503
+
+    # inventory-app always answers JSON: the body is re-serialized as JSON
+    # (application/json), never passed through as is (XSS).
+    try:
+        body = resp.json()
+    except ValueError:
+        return jsonify({"error": "Invalid response from inventory service"}), 502
+
+    response = jsonify(body)
+    response.status_code = resp.status_code
+    excluded_headers = ['content-encoding', 'content-length', 'transfer-encoding', 'connection', 'content-type']
+    for name, value in resp.raw.headers.items():
+        if name.lower() not in excluded_headers:
+            response.headers[name] = value
+    return response
 
 
 @gateway_bp.route('/api/billing', methods=['POST'], strict_slashes=False)

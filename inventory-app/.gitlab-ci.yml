@@ -63,14 +63,15 @@ default:
     - when: on_success
 
 # Deploy-type jobs (and the production approval) run only on the protected
-# default branch, after a push: never on a feature branch, a merge request,
-# a tag or a manually created pipeline. Protected variables (AWS keys) are
-# not even exposed to other branches.
+# default branch, after a push or a pipeline a Maintainer starts there with
+# "Run pipeline" (a redeploy): never on a feature branch, a merge request, a
+# tag or a schedule. Protected variables (AWS keys) are not even exposed to
+# other branches, and production still needs the manual approval.
 .on-protected-default-branch:
   rules:
     - if: $RENOVATE == "true"
       when: never
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true" && $CI_PIPELINE_SOURCE == "push"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true" && $CI_PIPELINE_SOURCE =~ /^(push|web)$/
 
 # ---------------------------------------------------------------- build ----
 build:
@@ -168,7 +169,7 @@ containerize:
       aquasec/trivy:0.58.1 image --no-progress
       --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "$IMAGE"
     - |
-      if [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ] && [ "$CI_PIPELINE_SOURCE" = "push" ]; then
+      if [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ] && { [ "$CI_PIPELINE_SOURCE" = "push" ] || [ "$CI_PIPELINE_SOURCE" = "web" ]; }; then
         aws ecr get-login-password --region "$AWS_DEFAULT_REGION" | docker login --username AWS --password-stdin "$ECR_REGISTRY"
         # The same image goes to staging's and production's repositories: what is
         # approved for production is exactly what was tested in staging.

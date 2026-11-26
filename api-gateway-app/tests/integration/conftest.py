@@ -60,7 +60,7 @@ def stub_server(private_key, inventory_calls):
         inventory_calls.append(
             {"method": request.method, "path": request.path, "query": request.args.to_dict(), "body": request.get_data(as_text=True)}
         )
-        if path == "missing":
+        if path == "999999":  # a movie id that does not exist
             return jsonify({"error": "Movie not found"}), 404
         return jsonify({"from": "fake-inventory", "path": request.path}), 200
 

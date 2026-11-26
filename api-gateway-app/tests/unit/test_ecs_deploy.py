@@ -75,3 +75,18 @@ def test_inactive_service_is_an_error():
     with pytest.raises(SystemExit):
         ecs_deploy.deploy(ecs, "c", "s", "app", "i")
     ecs.register_task_definition.assert_not_called()
+
+
+def test_deploys_from_the_newest_revision_of_the_family():
+    newer = task_def()
+    newer["taskDefinitionArn"] = "arn:aws:ecs:eu-north-1:1:task-definition/x:9"
+    newer["containerDefinitions"][0]["environment"] = [{"name": "DB_HOST", "value": "new-host"}]
+    ecs = fake_ecs(service([]), service([dep("COMPLETED")]))
+    ecs.describe_task_definition.side_effect = [{"taskDefinition": task_def()}, {"taskDefinition": newer}]
+
+    assert ecs_deploy.deploy(ecs, "c", "s", "app", "new:2", timeout=5, poll=0) is True
+
+    assert ecs.describe_task_definition.call_args_list[1].kwargs == {"taskDefinition": "x"}
+    registered = ecs.register_task_definition.call_args.kwargs["containerDefinitions"][0]
+    assert registered["environment"] == [{"name": "DB_HOST", "value": "new-host"}]
+    assert registered["image"] == "new:2"

@@ -8,11 +8,15 @@ data "http" "my_ip" {
 
 locals {
   allowed_cidrs = length(var.allowed_cidrs) > 0 ? var.allowed_cidrs : ["${chomp(data.http.my_ip.response_body)}/32"]
+  # The runners (on the host itself) reach GitLab through its public URL, and
+  # AWS sends that traffic back in through this security group: allow the
+  # host's own Elastic IP on the GitLab ports.
+  gitlab_cidrs = distinct(concat(local.allowed_cidrs, ["${aws_eip.gitlab.public_ip}/32"]))
 }
 
 data "aws_ami" "ubuntu" {
   most_recent = true
-  owners      = ["099720108477"] # Canonical
+  owners      = ["099720109477"] # Canonical's Ubuntu images as published in this account (alias "amazon")
 
   filter {
     name   = "name"
@@ -47,7 +51,7 @@ resource "aws_security_group" "gitlab" {
     from_port   = 8929
     to_port     = 8929
     protocol    = "tcp"
-    cidr_blocks = local.allowed_cidrs
+    cidr_blocks = local.gitlab_cidrs
   }
 
   ingress {
@@ -55,7 +59,7 @@ resource "aws_security_group" "gitlab" {
     from_port   = 2224
     to_port     = 2224
     protocol    = "tcp"
-    cidr_blocks = local.allowed_cidrs
+    cidr_blocks = local.gitlab_cidrs
   }
 
   egress {
@@ -104,13 +108,19 @@ resource "aws_instance" "gitlab" {
 }
 
 # A fixed public IP: GitLab's external_url (and every git remote) uses it.
+# Created on its own and attached below, so the security group can allow it
+# without a dependency cycle (security group -> instance -> IP).
 resource "aws_eip" "gitlab" {
-  instance = aws_instance.gitlab.id
-  domain   = "vpc"
+  domain = "vpc"
 
   tags = {
     Name = "code-keeper-gitlab"
   }
+}
+
+resource "aws_eip_association" "gitlab" {
+  instance_id   = aws_instance.gitlab.id
+  allocation_id = aws_eip.gitlab.id
 }
 
 resource "local_file" "inventory" {

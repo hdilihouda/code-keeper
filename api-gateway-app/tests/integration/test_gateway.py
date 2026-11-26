@@ -71,5 +71,10 @@ def test_movies_post_body_is_forwarded(base_url, auth, inventory_calls):
 
 
 def test_inventory_error_status_is_passed_through(base_url, auth):
+    r = requests.get(f"{base_url}/api/movies/999999", headers=auth, timeout=10)
+    assert r.status_code == 404 and r.json() == {"error": "Movie not found"}
+
+
+def test_a_path_that_is_not_a_movie_id_never_reaches_inventory(base_url, auth):
     r = requests.get(f"{base_url}/api/movies/missing", headers=auth, timeout=10)
     assert r.status_code == 404 and r.json() == {"error": "Movie not found"}

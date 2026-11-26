@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Zero-downtime rolling deploy of one image to one ECS service.
 
-  1. read the task definition the service currently runs
+  1. read the newest revision of the service's task definition family (it has
+     the latest configuration from Terraform)
   2. register a new revision of it, identical except for the image
   3. point the service at the new revision (rolling update: the old tasks keep
      serving until the new ones are RUNNING and healthy)
@@ -80,7 +81,15 @@ def deploy(ecs, cluster, service, container, image, timeout=900, poll=10):
     current = ecs.describe_task_definition(taskDefinition=current_arn)["taskDefinition"]
     print(f"Current task definition: {current_arn}")
 
-    registered = ecs.register_task_definition(**new_task_definition(current, container, image))
+    # Start from the family's newest revision, not the one the service runs:
+    # when the infrastructure changes the task definition (a database host, a
+    # secret, an environment variable), Terraform registers a new revision but
+    # does not touch the service, so this deployment picks the change up.
+    latest = ecs.describe_task_definition(taskDefinition=current["family"])["taskDefinition"]
+    if latest["taskDefinitionArn"] != current_arn:
+        print(f"Newer configuration in {latest['taskDefinitionArn']}: deploying from it")
+
+    registered = ecs.register_task_definition(**new_task_definition(latest, container, image))
     new_arn = registered["taskDefinition"]["taskDefinitionArn"]
     print(f"Registered {new_arn} with image {image}")
 
