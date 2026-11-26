@@ -183,7 +183,6 @@
       ansible.builtin.file:
         path: "{{ gitlab_dir }}/{{ item }}"
         state: directory
-        mode: "0755"
       loop: [config, logs, data]
 
     - name: Write docker-compose.yml for GitLab CE
