@@ -27,12 +27,27 @@ repository):
 
 ### Where the work lives
 
-All five repositories are in the `code-keeper` group of our GitLab
-(`http://<gitlab-host>:8929/code-keeper/<repository>`), each with its own
-README (setup, usage, diagrams) and pipeline:
+Each repository runs its pipeline in the `code-keeper` group of our GitLab
+(on AWS EC2: `http://16.192.0.143:8929/code-keeper/<repository>`). Aymen's
+two repositories are also copied here, with their full git history:
 
-| Repository | What is in it |
-|------------|---------------|
+| Folder / repository | What is in it |
+|---------------------|---------------|
+| [`ansible-gitlab/`](ansible-gitlab/) | `deploy-gitlab.yml`: Docker, GitLab CE, users, group and projects, protected branches, CI/CD variables, the two runners; `backup-gitlab.yml` + restore; `terraform/` (the EC2 host); `scripts/up.sh` and `scripts/down.sh` (build / tear down everything) |
+| [`infrastructure/`](infrastructure/) | the six Terraform modules, `environments/staging` and `environments/production`, the infrastructure pipeline (`.gitlab-ci.yml`), the RabbitMQ image, `bootstrap/` (least-privilege IAM) |
+| `inventory-app`, `billing-app`, `api-gateway-app` (GitLab) | each application's code, tests, Dockerfile and CI/CD pipeline |
+
+Each folder has its own README (setup, usage, diagrams).
+
+**Original layout.** `CLOUD-DESIGN.md`, `COMMANDS.md`, `scripts/deploy.sh`,
+`scripts/destroy.sh`, `load-test/` and `terraform/houda/` come from the
+starting `cloud-design` project and refer to its old folders
+(`terraform/aymen/`, the first `ansible/` playbook). Those two folders were
+removed: `infrastructure/` and `ansible-gitlab/` replace them, and
+`ansible-gitlab/scripts/up.sh` / `down.sh` replace `scripts/deploy.sh` /
+`destroy.sh` for the parts they covered.
+
+------------|---------------|
 | [`ansible-gitlab`](http://10.1.15.3:8929/code-keeper/ansible-gitlab) | `deploy-gitlab.yml`: Docker, GitLab CE, users, group and projects, protected branches, CI/CD variables, the two runners |
 | [`infrastructure`](http://10.1.15.3:8929/code-keeper/infrastructure) | the six Terraform modules, `environments/staging` and `environments/production`, the infrastructure pipeline, the RabbitMQ image, `bootstrap/` (least-privilege IAM) |
 | [`inventory-app`](http://10.1.15.3:8929/code-keeper/inventory-app), [`billing-app`](http://10.1.15.3:8929/code-keeper/billing-app), [`api-gateway-app`](http://10.1.15.3:8929/code-keeper/api-gateway-app) | each application's code, tests, Dockerfile and CI/CD pipeline |

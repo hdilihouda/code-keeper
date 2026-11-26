@@ -1,0 +1,73 @@
+---
+# Registers one runner (item: gitlab_runner) as a group runner of the GitLab group.
+# Skipped when the runner is already in the runner container's config.toml with
+# the wanted settings; re-registered when its privileged setting differs
+# (gitlab-runner has no command to edit a registered runner).
+- name: "Runner {{ gitlab_runner.name }}: read the runner configuration"
+  ansible.builtin.command: docker exec gitlab-runner cat /etc/gitlab-runner/config.toml
+  register: runner_config
+  changed_when: false
+  failed_when: false
+  no_log: true # holds the runner tokens
+
+- name: "Runner {{ gitlab_runner.name }}: compare it with the wanted settings"
+  ansible.builtin.set_fact:
+    runner_state: >-
+      {%- set block = runner_config.stdout.split('[[runners]]')
+          | select('search', 'name = "' ~ gitlab_runner.name ~ '"') | first | default('') -%}
+      {%- if not block -%}missing
+      {%- elif ('privileged = ' ~ (gitlab_runner.privileged | default(false) | string | lower)) in block -%}ok
+      {%- else -%}outdated{%- endif -%}
+
+- name: "Runner {{ gitlab_runner.name }}: unregister the outdated registration"
+  when: runner_state == 'outdated'
+  ansible.builtin.command: docker exec gitlab-runner gitlab-runner unregister --name {{ gitlab_runner.name }}
+  changed_when: true
+
+- name: "Runner {{ gitlab_runner.name }}: create it in GitLab and register it"
+  when: runner_state != 'ok'
+  block:
+    - name: Create the runner in GitLab (replaces a previous one) and print its token
+      ansible.builtin.command:
+        argv:
+          - docker
+          - exec
+          - gitlab
+          - gitlab-rails
+          - runner
+          - |
+            require 'json'
+            root = User.find_by_username('root')
+            group = Group.find_by_full_path(JSON.parse('{{ gitlab_group | to_json }}')['path'])
+            h = JSON.parse('{{ gitlab_runner | to_json }}')
+            Ci::Runner.where(description: h['name']).destroy_all
+            r = Ci::Runners::CreateRunnerService.new(user: root, params: {
+                  runner_type: 'group_type', scope: group, description: h['name'],
+                  tag_list: h['tags'], run_untagged: h['run_untagged'],
+                  access_level: h['protected'] ? 'ref_protected' : 'not_protected'}).execute
+            raise "runner: #{r.message}" unless r.success?
+            puts "RUNNER_TOKEN #{r.payload[:runner].token}"
+      register: runner_created
+      no_log: true
+
+    - name: Register the runner with the Docker executor
+      ansible.builtin.command:
+        argv:
+          - docker
+          - exec
+          - -e
+          - RUNNER_TOKEN
+          - gitlab-runner
+          - sh
+          - -c
+          - >-
+            gitlab-runner register --non-interactive
+            --url {{ gitlab_external_url }}
+            --token "$RUNNER_TOKEN"
+            --executor docker
+            --docker-image {{ gitlab_runner_default_image }}
+            --docker-privileged={{ gitlab_runner.privileged | default(false) | string | lower }}
+            --description {{ gitlab_runner.name }}
+      environment:
+        RUNNER_TOKEN: "{{ runner_created.stdout_lines | select('match', '^RUNNER_TOKEN ') | first | regex_replace('^RUNNER_TOKEN ', '') }}"
+      no_log: true
