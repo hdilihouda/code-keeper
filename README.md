@@ -74,6 +74,7 @@ ansible.cfg                 uses inventory.ini by default
 requirements.txt            Ansible version for the control machine
 .gitlab-ci.yml              syntax check and task list on every merge request and on main
 renovate.json               Renovate configuration (dependency updates)
+terraform/                  the AWS EC2 host (instance, security group, fixed IP) + generated inventory.ec2.ini
 ```
 
 ## Prerequisites
@@ -84,9 +85,9 @@ renovate.json               Renovate configuration (dependency updates)
   ~/ansible-venv/bin/pip install -r requirements.txt
   ```
   Only `ansible.builtin` modules are used: no collection to install.
-- **GitLab host**: Ubuntu 22.04 or 24.04, at least 4 vCPU / 8 GB RAM
-  (GitLab's minimum; on AWS a `t3.large`), Python 3, a user with sudo.
-  Open TCP 8929 (web), 2224 (git over SSH) and 22 (Ansible) to the team.
+- **GitLab host**: Ubuntu 22.04 or 24.04, at least 8 GB RAM, Python 3, a
+  user with sudo, TCP 8929 (web), 2224 (git over SSH) and 22 (Ansible) open
+  to the team. On AWS, `terraform/` creates one (below).
 
 ## Usage
 
@@ -118,6 +119,47 @@ renovate.json               Renovate configuration (dependency updates)
 Run only one part with tags, for example `--tags runners` or `--tags cicd`.
 Every value (users, projects, ports, runners, image) is a variable at the top
 of `deploy-gitlab.yml`.
+
+## Deploying on AWS EC2
+
+`terraform/` creates the host; the playbook then installs everything on it
+(real Docker, so the runners keep Docker-in-Docker).
+
+| Resource | Value |
+|----------|-------|
+| Instance | Ubuntu 24.04, `t3.large` (2 vCPU, 8 GB) + 4 GB swap, 60 GB encrypted gp3 disk, IMDSv2 only |
+| Address | Elastic IP: GitLab's URL never changes (`external_url` and every git remote use it) |
+| Access | security group: ports 22, 8929, 2224 **only from `allowed_cidrs`** (default: the IP of the machine running terraform). GitLab is served over plain HTTP, so it is never opened to the whole internet |
+| State | S3, key `gitlab/terraform.tfstate` (the pipeline user cannot read or write it) |
+
+Cost: about $0.09/hour while it runs (instance, disk, IP); stop the instance
+when it is not needed.
+
+With an AWS administrator's credentials (the pipeline user cannot launch
+instances, on purpose):
+
+```
+ssh-keygen -t ed25519 -N "" -f ~/.ssh/gitlab-ec2        # once: the key Ansible logs in with
+
+cd terraform
+terraform init -backend-config=backend.hcl
+terraform apply -var 'allowed_cidrs=["<your IP>/32","<teammate IP>/32"]'
+cd ..
+
+export AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=...   # the pipeline user's key (GitLab variables)
+export AWS_DEFAULT_REGION=eu-north-1 TF_VAR_alert_email=... ECR_REGISTRY=... SNYK_TOKEN=...
+ansible-playbook -i inventory.ec2.ini deploy-gitlab.yml
+```
+
+`terraform apply` writes `inventory.ec2.ini` with the host's IP and key. The
+first playbook run takes 10-15 minutes and ends with the GitLab URL; the
+generated passwords are in `~/gitlab-docker/user_passwords.txt` on the host
+(`ssh -i ~/.ssh/gitlab-ec2 ubuntu@<ip>`).
+
+It is a new GitLab: push the repositories to it (`git remote set-url origin
+http://<ip>:8929/code-keeper/<repository>.git`, then `git push --all`).
+
+To remove it: `terraform destroy` in `terraform/`.
 
 ## Checking a deployment
 

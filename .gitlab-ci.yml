@@ -39,6 +39,19 @@ list-tasks:
   script:
     - ansible-playbook --list-tasks deploy-gitlab.yml
 
+# The EC2 host's Terraform: format and validation (no AWS access needed).
+terraform:
+  extends: .checks
+  stage: validate
+  image:
+    name: hashicorp/terraform:1.17.2
+    entrypoint: [""]
+  before_script: []
+  script:
+    - terraform -chdir=terraform fmt -check -diff
+    - terraform -chdir=terraform init -backend=false -input=false
+    - terraform -chdir=terraform validate
+
 # Keeps Ansible (requirements.txt) and the CI image up to date: a pipeline
 # schedule on main with RENOVATE=true runs it. RENOVATE_TOKEN is a masked
 # project access token (api, write_repository). Updates arrive as merge
