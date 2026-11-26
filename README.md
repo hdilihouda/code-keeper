@@ -515,9 +515,10 @@ In the browser:
 | Backup 19.6.1 but the server runs 19.6.2 | the first run used `gitlab/gitlab-ce:latest` | pin `19.6.1-ce.0`; wipe the new, still empty server (`docker compose down`, remove `config data logs runner`) and run again with the restore |
 | `http://16.192.0.143:8929` "refused to connect" | GitLab not installed yet | normal before the playbook has run |
 
-The `owners` fix and the security group rule for the Elastic IP itself are now
-in `ansible-gitlab/terraform/main.tf`, so `16.192.0.143/32` no longer has to be
-passed by hand. Still to commit: the `mode` removal in `deploy-gitlab.yml`.
+All three fixes are now in `ansible-gitlab`: the `owners` fix and the security
+group rule for the Elastic IP itself in `terraform/main.tf` (so
+`16.192.0.143/32` no longer has to be passed by hand), and the `mode` removal
+in `deploy-gitlab.yml` (so the playbook can run again on a running GitLab).
 
 ### 11.9 Security rules
 
