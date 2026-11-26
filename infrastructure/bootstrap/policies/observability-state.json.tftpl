@@ -1,0 +1,68 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "StateBucketList",
+      "Effect": "Allow",
+      "Action": ["s3:ListBucket", "s3:GetBucketVersioning", "s3:GetBucketLocation"],
+      "Resource": "arn:aws:s3:::${state_bucket}"
+    },
+    {
+      "Sid": "StateFilesOfBothEnvironments",
+      "Effect": "Allow",
+      "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+      "Resource": [
+        "arn:aws:s3:::${state_bucket}/staging/*",
+        "arn:aws:s3:::${state_bucket}/production/*"
+      ]
+    },
+    {
+      "Sid": "LogsRead",
+      "Effect": "Allow",
+      "Action": ["logs:DescribeLogGroups", "logs:DescribeMetricFilters"],
+      "Resource": "*"
+    },
+    {
+      "Sid": "LogGroupsOfTheStack",
+      "Effect": "Allow",
+      "Action": [
+        "logs:CreateLogGroup", "logs:DeleteLogGroup", "logs:PutRetentionPolicy", "logs:DeleteRetentionPolicy",
+        "logs:PutMetricFilter", "logs:DeleteMetricFilter",
+        "logs:TagResource", "logs:UntagResource", "logs:ListTagsForResource",
+        "logs:TagLogGroup", "logs:UntagLogGroup", "logs:ListTagsLogGroup"
+      ],
+      "Resource": [
+        "arn:aws:logs:${region}:${account_id}:log-group:/ecs/${prefix}-*",
+        "arn:aws:logs:${region}:${account_id}:log-group:/ecs/${prefix}-*:*"
+      ]
+    },
+    {
+      "Sid": "AlarmsAndDashboards",
+      "Effect": "Allow",
+      "Action": [
+        "cloudwatch:PutMetricAlarm", "cloudwatch:DeleteAlarms", "cloudwatch:DescribeAlarms",
+        "cloudwatch:PutDashboard", "cloudwatch:GetDashboard", "cloudwatch:DeleteDashboards",
+        "cloudwatch:ListDashboards",
+        "cloudwatch:TagResource", "cloudwatch:UntagResource", "cloudwatch:ListTagsForResource"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "AlertTopics",
+      "Effect": "Allow",
+      "Action": [
+        "sns:CreateTopic", "sns:DeleteTopic", "sns:GetTopicAttributes", "sns:SetTopicAttributes",
+        "sns:Subscribe", "sns:Unsubscribe", "sns:ListSubscriptionsByTopic",
+        "sns:GetSubscriptionAttributes", "sns:SetSubscriptionAttributes",
+        "sns:TagResource", "sns:UntagResource", "sns:ListTagsForResource"
+      ],
+      "Resource": "arn:aws:sns:${region}:${account_id}:${prefix}-*"
+    },
+    {
+      "Sid": "SnsUnsubscribeBySubscriptionArn",
+      "Effect": "Allow",
+      "Action": ["sns:Unsubscribe", "sns:GetSubscriptionAttributes", "sns:SetSubscriptionAttributes"],
+      "Resource": "arn:aws:sns:${region}:${account_id}:${prefix}-*:*"
+    }
+  ]
+}

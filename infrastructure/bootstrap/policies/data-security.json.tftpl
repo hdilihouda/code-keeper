@@ -1,0 +1,138 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "RdsRead",
+      "Effect": "Allow",
+      "Action": ["rds:Describe*", "rds:ListTagsForResource"],
+      "Resource": "*"
+    },
+    {
+      "Sid": "RdsManage",
+      "Effect": "Allow",
+      "Action": [
+        "rds:CreateDBInstance", "rds:DeleteDBInstance", "rds:ModifyDBInstance", "rds:RebootDBInstance",
+        "rds:CreateDBSubnetGroup", "rds:DeleteDBSubnetGroup", "rds:ModifyDBSubnetGroup",
+        "rds:AddTagsToResource", "rds:RemoveTagsFromResource"
+      ],
+      "Resource": [
+        "arn:aws:rds:${region}:${account_id}:db:${prefix}-*",
+        "arn:aws:rds:${region}:${account_id}:subgrp:${prefix}-*",
+        "arn:aws:rds:${region}:${account_id}:og:*",
+        "arn:aws:rds:${region}:${account_id}:pg:*",
+        "arn:aws:rds:${region}:${account_id}:snapshot:${prefix}-*"
+      ]
+    },
+    {
+      "Sid": "Secrets",
+      "Effect": "Allow",
+      "Action": [
+        "secretsmanager:CreateSecret", "secretsmanager:DeleteSecret", "secretsmanager:RestoreSecret",
+        "secretsmanager:DescribeSecret", "secretsmanager:GetSecretValue", "secretsmanager:PutSecretValue",
+        "secretsmanager:UpdateSecret", "secretsmanager:GetResourcePolicy",
+        "secretsmanager:TagResource", "secretsmanager:UntagResource"
+      ],
+      "Resource": "arn:aws:secretsmanager:${region}:${account_id}:secret:${prefix}-*"
+    },
+    {
+      "Sid": "KmsThroughServicesOnly",
+      "Effect": "Allow",
+      "Action": ["kms:DescribeKey", "kms:CreateGrant", "kms:Decrypt", "kms:GenerateDataKey*"],
+      "Resource": "*",
+      "Condition": {"StringLike": {"kms:ViaService": [
+        "rds.${region}.amazonaws.com", "secretsmanager.${region}.amazonaws.com",
+        "elasticfilesystem.${region}.amazonaws.com", "ecr.${region}.amazonaws.com"
+      ]}}
+    },
+    {
+      "Sid": "IamRolesOfTheStackOnly",
+      "Effect": "Allow",
+      "Action": [
+        "iam:CreateRole", "iam:DeleteRole", "iam:GetRole", "iam:UpdateRole", "iam:UpdateAssumeRolePolicy",
+        "iam:TagRole", "iam:UntagRole", "iam:ListRoleTags",
+        "iam:PutRolePolicy", "iam:GetRolePolicy", "iam:DeleteRolePolicy", "iam:ListRolePolicies",
+        "iam:ListAttachedRolePolicies", "iam:ListInstanceProfilesForRole"
+      ],
+      "Resource": "arn:aws:iam::${account_id}:role/${prefix}-*"
+    },
+    {
+      "Sid": "AttachOnlyTheEcsExecutionPolicy",
+      "Effect": "Allow",
+      "Action": ["iam:AttachRolePolicy", "iam:DetachRolePolicy"],
+      "Resource": "arn:aws:iam::${account_id}:role/${prefix}-*",
+      "Condition": {"ArnEquals": {"iam:PolicyARN": "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"}}
+    },
+    {
+      "Sid": "PassRolesToEcsTasksOnly",
+      "Effect": "Allow",
+      "Action": "iam:PassRole",
+      "Resource": "arn:aws:iam::${account_id}:role/${prefix}-*",
+      "Condition": {"StringEquals": {"iam:PassedToService": "ecs-tasks.amazonaws.com"}}
+    },
+    {
+      "Sid": "ServiceLinkedRoles",
+      "Effect": "Allow",
+      "Action": "iam:CreateServiceLinkedRole",
+      "Resource": "arn:aws:iam::${account_id}:role/aws-service-role/*",
+      "Condition": {"StringEquals": {"iam:AWSServiceName": [
+        "ecs.amazonaws.com", "ecs.application-autoscaling.amazonaws.com",
+        "elasticloadbalancing.amazonaws.com", "rds.amazonaws.com",
+        "elasticfilesystem.amazonaws.com", "inspector2.amazonaws.com",
+        "servicediscovery.amazonaws.com"
+      ]}}
+    },
+    {
+      "Sid": "IamRead",
+      "Effect": "Allow",
+      "Action": ["iam:GetPolicy", "iam:GetPolicyVersion"],
+      "Resource": "arn:aws:iam::aws:policy/*"
+    },
+    {
+      "Sid": "Cognito",
+      "Effect": "Allow",
+      "Action": ["cognito-idp:*"],
+      "Resource": "arn:aws:cognito-idp:${region}:${account_id}:userpool/*"
+    },
+    {
+      "Sid": "CognitoCreatePool",
+      "Effect": "Allow",
+      "Action": ["cognito-idp:CreateUserPool", "cognito-idp:ListUserPools"],
+      "Resource": "*"
+    },
+    {
+      "Sid": "Certificates",
+      "Effect": "Allow",
+      "Action": [
+        "acm:ImportCertificate", "acm:RequestCertificate", "acm:DeleteCertificate", "acm:DescribeCertificate",
+        "acm:GetCertificate", "acm:ListCertificates", "acm:ListTagsForCertificate",
+        "acm:AddTagsToCertificate", "acm:RemoveTagsFromCertificate"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "EcrRepositoriesOfTheStack",
+      "Effect": "Allow",
+      "Action": ["ecr:*"],
+      "Resource": "arn:aws:ecr:${region}:${account_id}:repository/${prefix}-*"
+    },
+    {
+      "Sid": "EcrAccountLevel",
+      "Effect": "Allow",
+      "Action": [
+        "ecr:GetAuthorizationToken", "ecr:DescribeRepositories", "ecr:CreateRepository",
+        "ecr:GetRegistryScanningConfiguration", "ecr:PutRegistryScanningConfiguration",
+        "ecr:DescribeRegistry", "ecr:GetRegistryPolicy"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "Inspector",
+      "Effect": "Allow",
+      "Action": [
+        "inspector2:Enable", "inspector2:Disable", "inspector2:BatchGetAccountStatus",
+        "inspector2:ListAccountPermissions", "inspector2:GetConfiguration", "inspector2:ListFindings"
+      ],
+      "Resource": "*"
+    }
+  ]
+}
