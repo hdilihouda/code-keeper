@@ -1,0 +1,10 @@
+*.retry
+.vault_pass*
+*.pem
+
+# Terraform (terraform/): working directory and the generated inventory
+terraform/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+inventory.ec2.ini

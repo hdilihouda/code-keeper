@@ -1,0 +1,52 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended"
+  ],
+  "timezone": "Europe/Paris",
+  "schedule": [
+    "before 6am on monday"
+  ],
+  "labels": [
+    "dependencies"
+  ],
+  "enabledManagers": [
+    "pip_requirements",
+    "gitlabci",
+    "terraform",
+    "custom.regex"
+  ],
+  "vulnerabilityAlerts": {
+    "labels": [
+      "security"
+    ],
+    "schedule": [
+      "at any time"
+    ]
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "GitLab and GitLab Runner versions pinned in the playbook",
+      "fileMatch": [
+        "^deploy-gitlab\\.yml$"
+      ],
+      "matchStrings": [
+        "gitlab_image: (?<depName>gitlab/gitlab-ce):(?<currentValue>\\S+)",
+        "gitlab_runner_image: (?<depName>gitlab/gitlab-runner):(?<currentValue>\\S+)"
+      ],
+      "datasourceTemplate": "docker"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "GitLab upgrades: one minor version at a time (GitLab's upgrade path), never automerged",
+      "matchPackageNames": [
+        "gitlab/gitlab-ce",
+        "gitlab/gitlab-runner"
+      ],
+      "separateMinorPatch": true,
+      "automerge": false
+    }
+  ]
+}
