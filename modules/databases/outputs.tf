@@ -1,11 +1,11 @@
 output "inventory_db_endpoint" {
-  description = "Connection endpoint (host:port) for the inventory database"
-  value       = aws_db_instance.inventory_db.endpoint
+  description = "Connection endpoint (host:port) of the server holding the inventory database"
+  value       = aws_db_instance.main.endpoint
 }
 
 output "billing_db_endpoint" {
-  description = "Connection endpoint (host:port) for the billing database"
-  value       = aws_db_instance.billing_db.endpoint
+  description = "Connection endpoint (host:port) of the server holding the billing database (the same server)"
+  value       = aws_db_instance.main.endpoint
 }
 
 output "inventory_db_secret_arn" {
@@ -23,10 +23,15 @@ output "inventory_db_identifier" {
   # NOT .id - that returns AWS's internal DbiResourceId (e.g. "db-XYZ...").
   # CloudWatch's DBInstanceIdentifier dimension needs the human-readable
   # identifier instead, confirmed via `aws rds describe-db-instances`.
-  value = aws_db_instance.inventory_db.identifier
+  value = aws_db_instance.main.identifier
 }
 
 output "billing_db_identifier" {
-  description = "RDS instance identifier for billing-db (needed for CloudWatch alarm dimensions)"
-  value       = aws_db_instance.billing_db.identifier
+  description = "RDS instance identifier of the server holding billing-db (the same server)"
+  value       = aws_db_instance.main.identifier
+}
+
+output "db_identifier" {
+  description = "RDS instance identifier of the environment's PostgreSQL server (CloudWatch alarm dimensions)"
+  value       = aws_db_instance.main.identifier
 }

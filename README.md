@@ -24,8 +24,7 @@ flowchart TB
         bill["billing-app<br/>auto-scaled"]
         mq["rabbit-queue<br/>1 task"]
       end
-      invdb[("RDS PostgreSQL<br/>inventory")]
-      billdb[("RDS PostgreSQL<br/>billing")]
+      db[("RDS PostgreSQL<br/>movies_db + billing_db")]
       efs[("EFS<br/>RabbitMQ data")]
     end
   end
@@ -34,8 +33,8 @@ flowchart TB
   gw -->|"HTTP, Cloud Map *.local"| inv
   gw -->|AMQP| mq
   mq --> bill
-  inv --> invdb
-  bill --> billdb
+  inv -->|movies_db| db
+  bill -->|billing_db| db
   mq --- efs
   ecs -.->|pull images| ecr[("ECR<br/>cloud-design-stg/* or -prd/*")]
   ecs -.->|secrets| sm[("Secrets Manager")]
@@ -60,7 +59,7 @@ flowchart LR
 ```
 modules/                 the Terraform code, written once
   networking/            VPC, subnets, NAT, security groups
-  databases/             the two RDS PostgreSQL databases and their secrets
+  databases/             one RDS PostgreSQL server holding both databases, and their secrets
   ecr/                   image repositories and vulnerability scanning
   messaging/             RabbitMQ task definition, EFS volume, secret
   platform/              ECS cluster, services, ALB, Cognito, auto-scaling
@@ -81,6 +80,13 @@ each other's outputs through `terraform_remote_state`, always from the
 **same** environment.
 
 ## Environments
+
+Each environment has one PostgreSQL server (RDS) holding the two
+applications' databases: `movies_db` (inventory-app, created with the server)
+and `billing_db` (billing-app, which creates it when it starts, as RDS creates
+a single database per server). Each application keeps its own secret. AWS
+Free plan accounts are limited in RDS instances, which ruled out one server
+per database in both environments.
 
 |                     | staging            | production         |
 |---------------------|--------------------|--------------------|

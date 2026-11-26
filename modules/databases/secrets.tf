@@ -1,12 +1,9 @@
 # RDS master passwords cannot contain '/', '@', '"', or a space, so those
 # characters are excluded from the generated passwords below.
 
-resource "random_password" "inventory_db" {
-  length           = 20
-  override_special = "!#$%&*()-_=+[]{}<>:?"
-}
-
-resource "random_password" "billing_db" {
+# One master password for the shared server; each application still has its
+# own secret (and its own database name in it).
+resource "random_password" "main" {
   length           = 20
   override_special = "!#$%&*()-_=+[]{}<>:?"
 }
@@ -26,7 +23,7 @@ resource "aws_secretsmanager_secret_version" "inventory_db" {
   secret_id = aws_secretsmanager_secret.inventory_db.id
   secret_string = jsonencode({
     username = var.db_username
-    password = random_password.inventory_db.result
+    password = random_password.main.result
     dbname   = var.inventory_db_name
   })
 }
@@ -44,7 +41,7 @@ resource "aws_secretsmanager_secret_version" "billing_db" {
   secret_id = aws_secretsmanager_secret.billing_db.id
   secret_string = jsonencode({
     username = var.db_username
-    password = random_password.billing_db.result
+    password = random_password.main.result
     dbname   = var.billing_db_name
   })
 }

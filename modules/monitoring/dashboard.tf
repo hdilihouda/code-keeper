@@ -163,8 +163,7 @@ resource "aws_cloudwatch_dashboard" "main" {
           region  = var.aws_region
           stacked = false
           metrics = [
-            ["AWS/RDS", "CPUUtilization", "DBInstanceIdentifier", local.inventory_db_identifier, { label = "inventory-db" }],
-            ["AWS/RDS", "CPUUtilization", "DBInstanceIdentifier", local.billing_db_identifier, { label = "billing-db" }],
+            ["AWS/RDS", "CPUUtilization", "DBInstanceIdentifier", local.db_identifier, { label = "postgres (inventory + billing)" }],
           ]
         }
       },
@@ -179,8 +178,7 @@ resource "aws_cloudwatch_dashboard" "main" {
           region  = var.aws_region
           stacked = false
           metrics = [
-            ["AWS/RDS", "FreeStorageSpace", "DBInstanceIdentifier", local.inventory_db_identifier, { label = "inventory-db" }],
-            ["AWS/RDS", "FreeStorageSpace", "DBInstanceIdentifier", local.billing_db_identifier, { label = "billing-db" }],
+            ["AWS/RDS", "FreeStorageSpace", "DBInstanceIdentifier", local.db_identifier, { label = "postgres (inventory + billing)" }],
           ]
         }
       },
@@ -195,8 +193,7 @@ resource "aws_cloudwatch_dashboard" "main" {
           region  = var.aws_region
           stacked = false
           metrics = [
-            ["AWS/RDS", "DatabaseConnections", "DBInstanceIdentifier", local.inventory_db_identifier, { label = "inventory-db" }],
-            ["AWS/RDS", "DatabaseConnections", "DBInstanceIdentifier", local.billing_db_identifier, { label = "billing-db" }],
+            ["AWS/RDS", "DatabaseConnections", "DBInstanceIdentifier", local.db_identifier, { label = "postgres (inventory + billing)" }],
           ]
         }
       },

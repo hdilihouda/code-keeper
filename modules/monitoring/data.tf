@@ -30,8 +30,8 @@ data "terraform_remote_state" "platform" {
 }
 
 locals {
-  inventory_db_identifier = data.terraform_remote_state.databases.outputs.inventory_db_identifier
-  billing_db_identifier   = data.terraform_remote_state.databases.outputs.billing_db_identifier
+  # One PostgreSQL server per environment holds both databases.
+  db_identifier           = data.terraform_remote_state.databases.outputs.db_identifier
   rabbitmq_log_group_name = data.terraform_remote_state.messaging.outputs.log_group_name
 
   cluster_name                = data.terraform_remote_state.platform.outputs.cluster_name

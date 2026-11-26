@@ -1,7 +1,7 @@
 locals {
+  # One server holds the inventory and billing databases.
   db_instances = {
-    inventory = local.inventory_db_identifier
-    billing   = local.billing_db_identifier
+    postgres = local.db_identifier
   }
 }
 
