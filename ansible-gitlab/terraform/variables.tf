@@ -7,7 +7,7 @@ variable "aws_region" {
 variable "instance_type" {
   description = "GitLab needs at least 4 vCPU and 8 GB of memory, plus room for the CI jobs the runners start"
   type        = string
-  default     = "t3.large"
+  default     = "m7i-flex.large"
 }
 
 variable "root_volume_gb" {

@@ -1,4 +1,4 @@
-bucket       = "cloud-design-tfstate-008041477168"
+bucket       = "code-keeper-tfstate-462803287743"
 key          = "gitlab/terraform.tfstate"
 region       = "eu-north-1"
 encrypt      = true

@@ -19,5 +19,5 @@ variable "name_prefix" {
 variable "state_bucket" {
   description = "S3 bucket holding the environments' Terraform states"
   type        = string
-  default     = "cloud-design-tfstate-008041477168"
+  default     = "code-keeper-tfstate-462803287743"
 }
