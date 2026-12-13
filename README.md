@@ -259,10 +259,10 @@ What is done, and the limits we know about.
 | Three application repositories with Dockerfile, unit and integration tests | done (inventory 51+10 tests, billing 24+5, gateway 65+10) |
 | CI + CD pipelines of the applications | done and run end to end on our runners: the last `main` pipeline of each application is green on all 7 stages (build, test, scan, containerize, deploy-staging, approval, deploy-production) |
 | `infrastructure` repository and its pipeline | done: staging and production from the same modules, one remote state each; the last `main` pipeline is green from init to apply-production |
-| Trivy, Snyk, protected-branch rules | done: Snyk (dependencies) and Trivy (image, fixable HIGH/CRITICAL) run in every pipeline and block it; Snyk Code (SAST) reports without blocking (`allow_failure`, shown as a warning) and its findings are fixed through merge requests; deploy and apply jobs run only on protected `main` with the protected deploy runner. The playbook now sets push on `main` to No one: run it once with `--tags cicd` to apply that to the running GitLab |
+| Trivy, Snyk, protected-branch rules | done: Snyk (dependencies) and Trivy (image, fixable HIGH/CRITICAL) run in every pipeline and block it; Snyk Code (SAST) reports without blocking (`allow_failure`, shown as a warning) and its findings are fixed through merge requests; deploy and apply jobs run only on protected `main` with the protected deploy runner. `main` is push "No one", merge Maintainers, no force push, in all five projects |
 | Renovate | done: configured in each repository (`renovate.json`, `renovate` job), with the `RENOVATE_TOKEN` variable and a pipeline schedule (`RENOVATE=true`) in each project; it opens merge requests that go through CI and review |
-| Least privilege | the infrastructure pipeline uses `gitlab-ci-terraform`, limited by the three policies in `infrastructure/bootstrap/` (only `cloud-design-*` resources, no IAM users or keys, no EC2). For the application pipelines, `infrastructure/cicd-iam/` (an ECR-push-only user and one ECS-deploy-only user per environment) is written and matches the environments' names; to do: apply it and put its keys in the three application projects with `gitlab-hardening.sh`. Until then the application pipelines also use the `gitlab-ci-terraform` key |
-| `gitlab-hardening.sh` | tested in dry-run only; it is how the `cicd-iam` keys go into the application projects (the branch and merge request settings it also sets are the playbook's) |
+| Least privilege | the infrastructure pipeline uses `gitlab-ci-terraform`, limited by the three policies in `infrastructure/bootstrap/` (only `cloud-design-*` resources, no IAM users or keys, no EC2). For the application pipelines, `infrastructure/cicd-iam/` (an ECR-push-only user and one ECS-deploy-only user per environment) is applied, and its keys are project variables in the three application projects: the push-only keys for all environments (`containerize`), one deploy key per environment (scope `staging`, `production`) |
+| `gitlab-hardening.sh` | done: it is how the `cicd-iam` keys go into the application projects (the branch and merge request settings it also sets are the playbook's) |
 | Terraform drift | the CD changes the task definition outside Terraform (see section 9) |
 
 ## Appendix A: Audit demo
@@ -750,13 +750,13 @@ Job and pipeline duration in GitLab, failure rate per stage, deployment frequenc
 
 #### Task 9: Application security
 
-- [ ] Protect the `main` branch: merges only through a reviewed merge request
-      (the playbook now sets push "No one": see "Before the audit")
+- [x] Protect the `main` branch: merges only through a reviewed merge request
+      (push "No one", merge Maintainers, pipeline must succeed, threads resolved)
 - [x] Only allow the deploy jobs to run on protected branches
 - [x] Keep no credentials in the code: use masked and protected GitLab
       variables
-- [ ] Give the deploy account the least privilege it needs (ECR and ECS only):
-      `infrastructure/cicd-iam` is ready, see "Before the audit"
+- [x] Give the deploy account the least privilege it needs (ECR and ECS only):
+      `infrastructure/cicd-iam` users, keys scoped per environment
 - [x] Keep dependencies and tools up to date automatically (Renovate or
       Dependabot): configured in every repository, with its token and a
       weekly pipeline schedule on GitLab
@@ -774,16 +774,16 @@ Job and pipeline duration in GitLab, failure rate per stage, deployment frequenc
 
 ### Before the audit (on GitLab and AWS)
 
-- [ ] Apply `infrastructure/cicd-iam` with the administrator key, create its three
+- [x] Apply `infrastructure/cicd-iam` with the administrator key, create its three
       access keys and put them in the three application projects with
       `ansible-gitlab/scripts/gitlab-hardening.sh` (see `infrastructure/cicd-iam/README.md`);
       then run each application's pipeline on `main` once
-- [ ] Run `ansible-playbook -i inventory.ec2.ini deploy-gitlab.yml --tags cicd` once:
+- [x] Run `ansible-playbook -i inventory.ec2.ini deploy-gitlab.yml --tags cicd` once:
       `main` becomes push "No one" in all five projects
 - [x] Renovate in each project: a project access token (role Developer, scopes `api` and
       `write_repository`) as the masked variable `RENOVATE_TOKEN`, a pipeline schedule on
       `main` with the variable `RENOVATE=true` (for example `0 5 * * 1`), then ▶ once
-- [ ] Delete the leftover projects `root/code-keeper` and `root/code-keeper-deletion_scheduled-1`
+- [x] Delete the leftover projects `root/code-keeper` and `root/code-keeper-deletion_scheduled-1`
 - [ ] Bring these repository changes into the GitLab projects through merge requests,
       each one merged by the other person
 - [ ] Optional: two-factor authentication for aymen, houda and reviewer
