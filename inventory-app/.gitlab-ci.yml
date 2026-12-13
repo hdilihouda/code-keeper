@@ -142,7 +142,7 @@ scan-code:
   allow_failure: true
   script:
     - test -n "$SNYK_TOKEN" || { echo "SNYK_TOKEN is not set"; exit 1; }
-    - snyk code test src --severity-threshold=high
+    - snyk code test --org=learn03hh src --severity-threshold=high
 
 # --------------------------------------------------------- containerize ----
 # Every pipeline builds the image (proves the Dockerfile works) and scans it
