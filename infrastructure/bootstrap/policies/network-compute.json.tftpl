@@ -1,6 +1,7 @@
 {
   "Version": "2012-10-17",
   "Statement": [
+    {"Sid": "ValidateSgQuota", "Effect": "Allow", "Action": "ec2:ValidateSecurityGroupQuotasForInterface", "Resource": "*"},
     {
       "Sid": "Ec2Read",
       "Effect": "Allow",
