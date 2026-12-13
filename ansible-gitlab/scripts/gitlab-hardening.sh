@@ -12,7 +12,7 @@
 # environment of the person who runs it.
 #
 # Required:
-#   GITLAB_URL     e.g. http://16.192.0.143:8929
+#   GITLAB_URL     e.g. http://16.192.251.129:8929
 #   GITLAB_TOKEN   personal access token of a project owner (scope: api)
 # Optional:
 #   GITLAB_NAMESPACE   group or user that owns the projects        (default: code-keeper)

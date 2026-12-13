@@ -14,7 +14,7 @@ reliability at every step.
 
 This repository gathers the five GitLab repositories in one place for reading
 and review. The pipelines run in GitLab:
-**http://16.192.0.143:8929/code-keeper**
+**http://16.192.251.129:8929/code-keeper**
 
 ## Contents
 
@@ -78,11 +78,11 @@ flowchart LR
 
 | Repository (GitLab) | Content | Pipeline |
 |---|---|---|
-| [`ansible-gitlab`](http://16.192.0.143:8929/code-keeper/ansible-gitlab) | `deploy-gitlab.yml` (Docker, GitLab CE, users, group and projects, protected branches, environments, CI/CD variables, the two runners), backup/restore, the EC2 host in `terraform/`, `scripts/up.sh` and `scripts/down.sh` | validate: syntax check, task list, `terraform validate` |
-| [`infrastructure`](http://16.192.0.143:8929/code-keeper/infrastructure) | six Terraform modules (networking, databases, ecr, messaging, monitoring, platform), `environments/staging` and `environments/production`, `bootstrap/` and `cicd-iam/` (least-privilege IAM), the RabbitMQ image | Init → Validate → Plan → Apply staging → Approval → Apply production, plus a manual Destroy |
-| [`inventory-app`](http://16.192.0.143:8929/code-keeper/inventory-app) | Flask REST API + PostgreSQL, `Dockerfile`, unit and integration tests | CI + CD (below) |
-| [`billing-app`](http://16.192.0.143:8929/code-keeper/billing-app) | RabbitMQ consumer + PostgreSQL, same layout | CI + CD |
-| [`api-gateway-app`](http://16.192.0.143:8929/code-keeper/api-gateway-app) | gateway (JWT, proxy, publisher), same layout, OpenAPI, Postman, k6 load test | CI + CD |
+| [`ansible-gitlab`](http://16.192.251.129:8929/code-keeper/ansible-gitlab) | `deploy-gitlab.yml` (Docker, GitLab CE, users, group and projects, protected branches, environments, CI/CD variables, the two runners), backup/restore, the EC2 host in `terraform/`, `scripts/up.sh` and `scripts/down.sh` | validate: syntax check, task list, `terraform validate` |
+| [`infrastructure`](http://16.192.251.129:8929/code-keeper/infrastructure) | six Terraform modules (networking, databases, ecr, messaging, monitoring, platform), `environments/staging` and `environments/production`, `bootstrap/` and `cicd-iam/` (least-privilege IAM), the RabbitMQ image | Init → Validate → Plan → Apply staging → Approval → Apply production, plus a manual Destroy |
+| [`inventory-app`](http://16.192.251.129:8929/code-keeper/inventory-app) | Flask REST API + PostgreSQL, `Dockerfile`, unit and integration tests | CI + CD (below) |
+| [`billing-app`](http://16.192.251.129:8929/code-keeper/billing-app) | RabbitMQ consumer + PostgreSQL, same layout | CI + CD |
+| [`api-gateway-app`](http://16.192.251.129:8929/code-keeper/api-gateway-app) | gateway (JWT, proxy, publisher), same layout, OpenAPI, Postman, k6 load test | CI + CD |
 
 ### Application pipeline (each application repository)
 
@@ -255,12 +255,12 @@ What is done, and the limits we know about.
 
 | Area | Status |
 |---|---|
-| GitLab deployed with Ansible | done: GitLab CE 19.6.1 on AWS EC2 (`http://16.192.0.143:8929`), with the users, public sign-up disabled, the `code-keeper` group and its 5 projects, protected `main`, the CI/CD variables and the two runners (build and protected deploy), all from `ansible-gitlab/deploy-gitlab.yml`; backup and restore with `backup-gitlab.yml` |
+| GitLab deployed with Ansible | done: GitLab CE 19.6.1 on AWS EC2 (`http://16.192.251.129:8929`), with the users, public sign-up disabled, the `code-keeper` group and its 5 projects, protected `main`, the CI/CD variables and the two runners (build and protected deploy), all from `ansible-gitlab/deploy-gitlab.yml`; backup and restore with `backup-gitlab.yml` |
 | Three application repositories with Dockerfile, unit and integration tests | done (inventory 51+10 tests, billing 24+5, gateway 65+10) |
 | CI + CD pipelines of the applications | done and run end to end on our runners: the last `main` pipeline of each application is green on all 7 stages (build, test, scan, containerize, deploy-staging, approval, deploy-production) |
 | `infrastructure` repository and its pipeline | done: staging and production from the same modules, one remote state each; the last `main` pipeline is green from init to apply-production |
 | Trivy, Snyk, protected-branch rules | done: Snyk (dependencies) and Trivy (image, fixable HIGH/CRITICAL) run in every pipeline and block it; Snyk Code (SAST) reports without blocking (`allow_failure`, shown as a warning) and its findings are fixed through merge requests; deploy and apply jobs run only on protected `main` with the protected deploy runner. The playbook now sets push on `main` to No one: run it once with `--tags cicd` to apply that to the running GitLab |
-| Renovate | configured in each repository (`renovate.json`, `renovate` job). To do on GitLab: the `RENOVATE_TOKEN` variable and a pipeline schedule with `RENOVATE=true` in each project (Appendix C) |
+| Renovate | done: configured in each repository (`renovate.json`, `renovate` job), with the `RENOVATE_TOKEN` variable and a pipeline schedule (`RENOVATE=true`) in each project; it opens merge requests that go through CI and review |
 | Least privilege | the infrastructure pipeline uses `gitlab-ci-terraform`, limited by the three policies in `infrastructure/bootstrap/` (only `cloud-design-*` resources, no IAM users or keys, no EC2). For the application pipelines, `infrastructure/cicd-iam/` (an ECR-push-only user and one ECS-deploy-only user per environment) is written and matches the environments' names; to do: apply it and put its keys in the three application projects with `gitlab-hardening.sh`. Until then the application pipelines also use the `gitlab-ci-terraform` key |
 | `gitlab-hardening.sh` | tested in dry-run only; it is how the `cicd-iam` keys go into the application projects (the branch and merge request settings it also sets are the playbook's) |
 | Terraform drift | the CD changes the task definition outside Terraform (see section 9) |
@@ -271,7 +271,7 @@ About 30 minutes. Run through section 0 the day before and again one hour before
 
 ### 0. Before the audit (checklist)
 
-- [ ] GitLab answers at `http://16.192.0.143:8929`; on the host (`ssh -i ~/.ssh/gitlab-ec2 ubuntu@16.192.0.143`) `docker ps` shows `gitlab` and `gitlab-runner`
+- [ ] GitLab answers at `http://16.192.251.129:8929`; on the host (`ssh -i ~/.ssh/gitlab-ec2 ubuntu@16.192.251.129`) `docker ps` shows `gitlab` and `gitlab-runner`
 - [ ] Both runners are online: *code-keeper → Build → Runners* shows `docker-build-runner` and `docker-deploy-runner` with a green dot
 - [ ] Both team members and the reviewer can sign in; public sign-up is disabled
 - [ ] The 5 projects exist (`ansible-gitlab`, `infrastructure`, `inventory-app`, `billing-app`, `api-gateway-app`) and `main` is protected in each (push: No one, merge: Maintainers)
@@ -301,7 +301,7 @@ The audit asks to see `ansible-playbook --list-tasks` and `systemctl status`.
    ```
 3. On the GitLab host:
    ```bash
-   ssh -i ~/.ssh/gitlab-ec2 ubuntu@16.192.0.143
+   ssh -i ~/.ssh/gitlab-ec2 ubuntu@16.192.251.129
    systemctl status docker --no-pager              # installed, enabled at boot, running
    docker ps                                       # gitlab and gitlab-runner containers, healthy
    docker exec gitlab gitlab-ctl status            # GitLab's own services
@@ -625,7 +625,7 @@ command. It documents how the server is configured.
 It installs Docker, starts GitLab CE with persistent volumes, creates the users, the group and its projects with the
 merge request rules, protects `main`, creates the environments and the group variables, and registers both runners; it
 can also restore a backup. Not automated: TLS and a real hostname (GitLab is plain HTTP, reachable only from the team's
-IPs), the Renovate tokens and schedules, and the per-project least-privilege keys (`gitlab-hardening.sh` does those
+IPs), the Renovate tokens and schedules (set by hand in each project), and the per-project least-privilege keys (`gitlab-hardening.sh` does those
 through the API).
 
 **Why Terraform and how do you keep staging and production similar?**
@@ -757,9 +757,9 @@ Job and pipeline duration in GitLab, failure rate per stage, deployment frequenc
       variables
 - [ ] Give the deploy account the least privilege it needs (ECR and ECS only):
       `infrastructure/cicd-iam` is ready, see "Before the audit"
-- [ ] Keep dependencies and tools up to date automatically (Renovate or
-      Dependabot): configured in every repository, the token and schedules
-      are still to do (see "Before the audit")
+- [x] Keep dependencies and tools up to date automatically (Renovate or
+      Dependabot): configured in every repository, with its token and a
+      weekly pipeline schedule on GitLab
 - [x] Scan the Docker images (Trivy)
 
 #### Task 10: Documentation and audit
@@ -780,7 +780,7 @@ Job and pipeline duration in GitLab, failure rate per stage, deployment frequenc
       then run each application's pipeline on `main` once
 - [ ] Run `ansible-playbook -i inventory.ec2.ini deploy-gitlab.yml --tags cicd` once:
       `main` becomes push "No one" in all five projects
-- [ ] Renovate in each project: a project access token (role Developer, scopes `api` and
+- [x] Renovate in each project: a project access token (role Developer, scopes `api` and
       `write_repository`) as the masked variable `RENOVATE_TOKEN`, a pipeline schedule on
       `main` with the variable `RENOVATE=true` (for example `0 5 * * 1`), then ▶ once
 - [ ] Delete the leftover projects `root/code-keeper` and `root/code-keeper-deletion_scheduled-1`
