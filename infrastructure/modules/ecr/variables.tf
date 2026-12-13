@@ -25,7 +25,7 @@ variable "images_to_keep" {
 variable "enhanced_scanning" {
   description = "Scan images continuously with Amazon Inspector (true) or once at push with ECR basic scanning (false). Use false in accounts where a service control policy denies inspector2:Enable"
   type        = bool
-  default     = true
+  default     = false
 }
 
 variable "manage_registry_scanning" {
