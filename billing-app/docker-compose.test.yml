@@ -7,7 +7,7 @@
 
 services:
   db:
-    image: postgres:16-alpine
+    image: postgres:19-alpine
     environment:
       POSTGRES_USER: billing
       POSTGRES_PASSWORD: billing
@@ -19,7 +19,7 @@ services:
       retries: 20
 
   rabbitmq:
-    image: rabbitmq:3-management
+    image: rabbitmq:4-management
     environment:
       RABBITMQ_DEFAULT_USER: guest
       RABBITMQ_DEFAULT_PASS: guest

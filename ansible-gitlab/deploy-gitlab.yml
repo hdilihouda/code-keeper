@@ -12,8 +12,8 @@
     gitlab_dir: "{{ ansible_facts['env']['HOME'] }}/gitlab-docker"
     # Pinned versions: a backup only restores into the same GitLab version, and
     # an upgrade must be a reviewed change (Renovate proposes it).
-    gitlab_image: gitlab/gitlab-ce:19.6.1-ce.0
-    gitlab_runner_image: gitlab/gitlab-runner:v19.6.1
+    gitlab_image: gitlab/gitlab-ce:19.6.3-ce.0
+    gitlab_runner_image: gitlab/gitlab-runner:v19.6.2
     gitlab_hostname: localhost
     gitlab_http_port: 8929
     gitlab_https_port: 8443

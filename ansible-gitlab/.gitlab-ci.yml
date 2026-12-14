@@ -45,7 +45,7 @@ terraform:
   extends: .checks
   stage: validate
   image:
-    name: hashicorp/terraform:1.17.2
+    name: hashicorp/terraform:1.17.3
     entrypoint: [""]
   before_script: []
   script:

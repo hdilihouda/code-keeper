@@ -7,7 +7,7 @@ WORKDIR /workspace
 ENV PYTHONDONTWRITEBYTECODE=1 PIP_ROOT_USER_ACTION=ignore
 # Only what the integration tests import (tests/requirements.txt also pulls in
 # ../src and ../ci, which are not in this image).
-RUN pip install --no-cache-dir -q pytest==8.3.3 requests==2.32.3 SQLAlchemy==2.0.36 psycopg2-binary==2.9.9
+RUN pip install --no-cache-dir -q pytest==8.3.3 requests==2.32.3 SQLAlchemy==2.0.36 psycopg2-binary==2.9.13
 COPY pytest.ini .
 COPY tests tests
 CMD ["pytest", "tests/integration", "-v", "-p", "no:cacheprovider"]

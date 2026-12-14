@@ -48,7 +48,7 @@ default:
   tags: [docker, build]
 
 .python:
-  image: python:3.12-slim-trixie
+  image: python:3.15-slim-trixie
   cache:
     key: pip-$CI_PROJECT_PATH_SLUG
     paths:
@@ -108,9 +108,9 @@ unit-tests:
 integration-tests:
   extends: .ci
   stage: test
-  image: docker:27
+  image: docker:29
   services:
-    - docker:27-dind
+    - docker:29-dind
   script:
     # PostgreSQL / RabbitMQ / the real app image / the pytest runner,
     # see docker-compose.test.yml
@@ -129,7 +129,7 @@ scan-dependencies:
   script:
     - test -n "$SNYK_TOKEN" || { echo "SNYK_TOKEN is not set"; exit 1; }
     - pip install -q -r src/requirements.txt
-    - snyk test --file=src/requirements.txt --package-manager=pip --severity-threshold=high
+    - snyk code test --org=learn03hh src --severity-threshold=high
 
 scan-code:
   extends: .ci
@@ -152,9 +152,9 @@ scan-code:
 containerize:
   extends: .ci
   stage: containerize
-  image: docker:27
+  image: docker:29
   services:
-    - docker:27-dind
+    - docker:29-dind
   variables:
     IMAGE: "$ECR_REGISTRY/$ECR_REPOSITORY_STAGING:$CI_COMMIT_SHORT_SHA"
   before_script:
@@ -212,7 +212,7 @@ deploy-staging:
 approve-production:
   extends: .on-protected-default-branch
   stage: approval
-  image: alpine:3.20
+  image: alpine:3.25
   tags: [deploy]
   needs: [deploy-staging]
   environment:
@@ -242,7 +242,7 @@ deploy-production:
 renovate:
   stage: build
   image:
-    name: renovate/renovate:39
+    name: renovate/renovate:45
     entrypoint: [""]
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule" && $RENOVATE == "true"

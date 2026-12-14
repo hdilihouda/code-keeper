@@ -32,7 +32,7 @@ variables:
 
 default:
   image:
-    name: hashicorp/terraform:1.17.2
+    name: hashicorp/terraform:1.17.3
     entrypoint: [""]
   tags: [docker, build]
   before_script:
@@ -130,8 +130,8 @@ apply:staging:
 # starts by itself once the image is there.
 .broker_image:
   rules: !reference [.on_main, rules]
-  image: docker:27
-  services: [docker:27-dind]
+  image: docker:29
+  services: [docker:29-dind]
   variables:
     DOCKER_HOST: tcp://docker:2375
     DOCKER_TLS_CERTDIR: ""
@@ -225,7 +225,7 @@ destroy:production:
 renovate:
   stage: init
   image:
-    name: renovate/renovate:39
+    name: renovate/renovate:45
     entrypoint: [""]
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule" && $RENOVATE == "true"

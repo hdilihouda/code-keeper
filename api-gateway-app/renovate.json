@@ -1,26 +1,58 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["config:recommended"],
+  "extends": [
+    "config:recommended"
+  ],
   "timezone": "Europe/Paris",
   "prConcurrentLimit": 5,
-  "labels": ["dependencies"],
-  "enabledManagers": ["pip_requirements", "dockerfile", "docker-compose", "gitlabci"],
+  "labels": [
+    "dependencies"
+  ],
+  "enabledManagers": [
+    "pip_requirements",
+    "dockerfile",
+    "docker-compose",
+    "gitlabci"
+  ],
   "osvVulnerabilityAlerts": true,
   "vulnerabilityAlerts": {
-    "labels": ["security"],
-    "schedule": ["at any time"]
+    "labels": [
+      "security"
+    ],
+    "schedule": [
+      "at any time"
+    ]
   },
   "packageRules": [
     {
       "description": "One merge request for all minor and patch updates of the Python dependencies",
-      "matchManagers": ["pip_requirements"],
-      "matchUpdateTypes": ["minor", "patch"],
+      "matchManagers": [
+        "pip_requirements"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ],
       "groupName": "python dependencies (minor and patch)"
     },
     {
       "description": "Base images and CI tool images (python, docker, snyk, trivy, renovate)",
-      "matchManagers": ["dockerfile", "docker-compose", "gitlabci"],
+      "matchManagers": [
+        "dockerfile",
+        "docker-compose",
+        "gitlabci"
+      ],
       "groupName": "docker images and CI tools"
+    },
+    {
+      "description": "Keep Python below 3.13 until the app supports newer versions",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "python"
+      ],
+      "allowedVersions": "<3.13"
     }
   ]
 }
